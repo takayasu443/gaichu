@@ -1,0 +1,239 @@
+:root{
+  --bg:#f3f5f8; --card:#fff; --text:#1f2933; --muted:#6b7780; --line:#d9dee3;
+  --primary:#6d28d9; --primary-bg:#f3e8ff;
+  --blue:#1565c0; --blue-bg:#e3f2fd; --green:#2e7d32; --green-bg:#e8f5e9; --orange:#ef6c00; --orange-bg:#fff3e0;
+  --danger:#c62828; --danger-bg:#ffebee; --warn:#f08c00;
+  --temp:#9a5b00; --temp-bg:#fff6dd; --closed:#6d5d3b; --closed-bg:#f1ede4;
+  --tabs-h:64px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI","Noto Sans JP",Meiryo,sans-serif;font-size:16px;line-height:1.45}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation}
+.hidden{display:none!important}
+
+header#top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);padding:calc(8px + env(safe-area-inset-top)) 14px 8px;display:flex;align-items:center;gap:10px}
+.brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.logo{display:inline-grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--primary);color:#fff;font-weight:700;font-size:14px;flex-shrink:0}
+.title{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{font-size:12px;color:var(--muted)}
+.back-btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;font-size:14px;font-weight:600;flex-shrink:0}
+.icon-btn{border:1px solid var(--line);background:#fff;border-radius:10px;width:46px;height:38px;font-size:18px;display:inline-flex;align-items:center;justify-content:center;gap:4px;flex-shrink:0}
+.icon-btn.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.dot{width:9px;height:9px;border-radius:50%;background:#aaa;display:inline-block}
+.dot.ok{background:var(--green)}.dot.err{background:var(--danger)}.dot.busy,.dot.pending{background:var(--warn)}.dot.off{background:#aaa}
+
+.banner{margin:10px 12px 0;padding:10px 12px;border-radius:12px;background:#fff8e1;border:1px solid #ffe08a;font-size:14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.banner.info{background:#e7f1ff;border-color:#b6d4fe}
+.banner button{border:none;background:var(--primary);color:#fff;border-radius:8px;padding:6px 10px;font-weight:600;white-space:nowrap}
+.banner .x{background:transparent;color:var(--muted);font-size:18px;padding:0 4px}
+
+main#view{padding:12px 12px calc(var(--tabs-h) + 24px + env(safe-area-inset-bottom));max-width:680px;margin:0 auto}
+body.form main#view{padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+
+nav#tabs{position:fixed;left:0;right:0;bottom:0;height:calc(var(--tabs-h) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);z-index:20}
+nav#tabs button{border:none;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);font-weight:600;position:relative}
+nav#tabs button .ic{font-size:22px;line-height:1}
+nav#tabs button.active{color:var(--primary)}
+nav#tabs button .badge{position:absolute;top:6px;right:calc(50% - 28px);background:var(--danger);color:#fff;border-radius:10px;font-size:11px;font-weight:700;padding:1px 6px}
+nav#tabs button .badge.un{background:var(--orange)}
+
+h2{font-size:17px;margin:0 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2 .num{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:var(--primary);color:#fff;font-size:14px;flex-shrink:0}
+h2 .opt,.sublabel .opt{font-size:12px;font-weight:normal;color:var(--muted);margin-left:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card.err{outline:3px solid var(--danger)}
+.row{display:flex;gap:8px;align-items:center}
+.row.wrap{flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.note{font-size:13px;color:var(--muted);line-height:1.6;margin:0}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.today{font-size:16px;font-weight:bold;margin:2px 2px 12px}
+
+/* マーク（依頼中・対応中・修理完了） */
+.mark{display:inline-flex;align-items:center;gap:3px;border-radius:20px;padding:3px 10px;font-size:13px;font-weight:bold;white-space:nowrap;border:1px solid transparent}
+.mark.open{background:var(--danger-bg);color:var(--danger);border-color:#ef9a9a}
+.mark.doing{background:var(--blue-bg);color:var(--blue);border-color:#90caf9}
+.mark.done{background:var(--green-bg);color:var(--green);border-color:#a5d6a7}
+.mark.cancel{background:#eceff1;color:var(--muted);border-color:var(--line)}
+/* 応急処置終了（不完全）＝黄土色、一旦終了（不完全のまま）＝くすんだ茶色 */
+.mark.temp{background:var(--temp-bg);color:var(--temp);border-color:#f5c26b}
+.mark.closed{background:var(--closed-bg);color:var(--closed);border-color:#cfc5ad}
+
+/* 場所ボタン（依頼の入口） */
+.place-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.place-btn{border:2px solid var(--line);background:#fff;border-radius:14px;padding:12px 6px;min-height:104px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.place-btn:active{background:var(--primary-bg);border-color:var(--primary)}
+.place-btn .ic{font-size:28px;line-height:1}
+.place-btn .nm{font-size:19px;font-weight:bold}
+.place-btn .sb{font-size:12px;color:var(--muted);display:flex;gap:4px;flex-wrap:wrap;justify-content:center;min-height:24px;align-items:center}
+.place-btn .sb .mark{font-size:11px;padding:2px 7px}
+.now{display:flex;gap:8px;flex-wrap:wrap}
+.now .mark{font-size:15px;padding:6px 14px}
+.now .mark b{font-size:20px;margin:0 2px}
+
+/* 選択ボタン・入力欄 */
+.grid{display:grid;gap:8px}
+.g3{grid-template-columns:repeat(3,1fr)}
+.pick{border:2px solid var(--line);background:#fff;border-radius:10px;min-height:54px;padding:8px 4px;font-size:18px;font-weight:bold}
+.pick.sel{border-color:var(--primary);background:var(--primary);color:#fff}
+.pick.wide{font-size:16px;min-height:50px}
+.pick.sub{font-size:14px;font-weight:normal;min-height:44px;background:#f6f8fa;width:100%;margin-top:8px}
+.list{display:flex;flex-direction:column;gap:8px}
+.list .pick{text-align:left;padding:12px 14px;font-size:17px}
+/* いつまでに：日にちえらび（曜日をそろえた表）と、一覧に出す札 */
+.duebox{padding:12px;border-radius:10px;background:var(--orange-bg);border:1px solid #ffcc80}
+.duebox .sublabel{margin-top:0}
+.calm{font-size:14px;font-weight:bold;margin:10px 0 6px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal .wd{font-size:11px;color:var(--muted);text-align:center}
+.cal .pick.day{min-height:46px;padding:2px 0;font-size:17px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;text-align:center}
+.cal .pick.day small{font-size:9px;font-weight:normal}
+.prio{display:inline-flex;align-items:center;gap:3px;border-radius:6px;padding:3px 8px;font-size:13px;font-weight:bold;white-space:nowrap;border:1px solid transparent}
+.prio.p-now{background:var(--danger);color:#fff}
+.prio.p-day{background:var(--orange-bg);color:#a84300;border-color:#ffcc80}
+.prio.p-day.over{background:var(--danger-bg);color:var(--danger);border-color:#ef9a9a}
+.prio.p-parts{background:#e0f2f1;color:#00695c;border-color:#80cbc4}
+.prio.p-free{background:#eceff1;color:#546e7a}
+.prio.off{background:#eceff1;color:var(--muted);border-color:transparent}
+.now .prio{font-size:15px;padding:6px 12px}
+.wrapbtns{display:flex;flex-wrap:wrap;gap:8px}
+.wrapbtns .pick{padding:10px 16px;min-width:92px;font-size:17px}
+.sublabel{font-size:14px;font-weight:bold;margin:14px 0 8px}
+.inp{width:100%;border:2px solid var(--line);border-radius:10px;padding:12px;font-size:17px;background:#fff}
+.inp:focus{outline:none;border-color:var(--primary)}
+textarea.inp{resize:vertical;line-height:1.5}
+.errmsg{background:var(--danger-bg);color:var(--danger);border-radius:10px;padding:12px;font-size:15px;font-weight:bold;margin-bottom:12px}
+
+.btn{border:none;border-radius:12px;padding:15px 16px;font-weight:700;font-size:17px;background:var(--primary);color:#fff;width:100%;display:block;margin-top:10px}
+.btn.green{background:var(--green)}
+.btn.accept{background:var(--blue)}
+.btn.temp{background:var(--temp)}
+.btn.closed{background:var(--closed)}
+.btn small{display:block;font-size:12px;font-weight:normal;line-height:1.2}
+.btn.secondary{background:#eceff1;color:var(--text)}
+.btn.secondary.red{color:var(--danger)}
+.btn.outline{background:#fff;color:var(--primary);border:2px solid var(--primary)}
+.btn.danger{background:var(--danger)}
+.btn.sm{padding:9px 12px;font-size:14px;width:auto;display:inline-block;margin-top:0}
+.btn:disabled{opacity:.45}
+
+/* 送信カード */
+.unsent{font-size:17px;margin-bottom:4px}
+.unsent b{font-size:30px;color:var(--muted);margin:0 4px}
+.send-card.has{border:2px solid var(--orange)}
+.send-card.has .unsent b{color:var(--danger)}
+.signal{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--blue-bg);font-size:15px;color:#0d3c78;line-height:1.6}
+
+/* 進捗：各舎の件数 */
+.pgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pcell{border:2px solid var(--line);background:#fff;border-radius:12px;padding:8px 6px;display:flex;flex-direction:column;gap:3px;align-items:stretch;min-width:0}
+.pcell.sel{border-color:var(--primary);background:var(--primary-bg)}
+.pcell .pn{font-size:16px;font-weight:bold;text-align:center;margin-bottom:2px}
+.pcell .c{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:bold;border-radius:6px;padding:2px 7px}
+.pcell .c b{font-size:15px}
+.pcell .c.open{background:var(--danger-bg);color:var(--danger)}
+.pcell .c.doing{background:var(--blue-bg);color:var(--blue)}
+.pcell .c.temp{background:var(--temp-bg);color:var(--temp)}
+.pcell .c.done{background:var(--green-bg);color:var(--green)}
+.pcell .c.zero{background:#f1f3f5;color:#90a4ae}
+.filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.filters .pick{min-height:40px;padding:6px 12px;font-size:14px}
+
+/* 修理依頼のカード */
+.tk{border:1px solid var(--line);border-left:6px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;background:#fff}
+.tk:last-child{margin-bottom:0}
+.tk.open{border-left-color:var(--danger)}
+.tk.doing{border-left-color:var(--blue)}
+.tk.temp{border-left-color:#e0a030}
+.tk.closed{border-left-color:#a8997a}
+.tk.done{border-left-color:var(--green)}
+.tk.cancel{opacity:.6}
+.tk .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.tk .pl{font-size:15px;font-weight:bold;color:var(--text)}
+.tk .detail{font-size:17px;font-weight:bold;margin:8px 0 4px;white-space:pre-wrap;word-break:break-word}
+.tk .meta{font-size:14px;color:#455a64}
+.dt{font-size:12px;color:var(--muted);font-weight:normal}
+.step{margin-top:8px;padding:8px 10px;border-radius:8px;font-size:14px;line-height:1.5}
+.step.doing{background:var(--blue-bg)}
+.step.temp{background:var(--temp-bg)}
+.step.closed{background:var(--closed-bg)}
+.step.done{background:var(--green-bg)}
+.step.note{background:#f6f8fa}
+.step.cancel{background:#eceff1}
+.step.newer{background:#e7f1ff;border:1px solid #b6d4fe;color:#0d3c78}
+.step .mm{margin-top:2px;white-space:pre-wrap;word-break:break-word}
+.tk .acts{display:flex;gap:8px;margin-top:10px;align-items:stretch}
+.tk .acts .btn{margin-top:0;flex:1;padding:13px 8px;font-size:16px}
+/* ボタンが2つ並ぶとき（修理完了／応急処置終了 など）は、2つを横に並べ、「メモ・取消」は下の段に */
+.tk .acts.two{flex-wrap:wrap}
+.tk .acts.two .btn{flex:1 1 40%;padding:10px 4px;font-size:15px;min-height:56px}
+.tk .acts.two .sbtn{flex:1 1 100%;padding:7px 12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.chip{border:1px solid #f5c26b;background:var(--temp-bg);color:var(--temp);border-radius:20px;padding:7px 12px;font-size:14px;font-weight:bold}
+.tagb{display:inline-block;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:bold}
+.tagb.un{background:var(--orange-bg);color:#a84300}
+.sbtn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:9px 12px;font-size:14px;white-space:nowrap}
+.tksum{background:#f6f8fa;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+
+/* シート・トースト */
+.sheet{position:fixed;inset:0;z-index:50}
+.sheet-bg{position:absolute;inset:0;background:rgba(0,0,0,.4)}
+.sheet-body{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:18px 18px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));max-height:92%;overflow:auto;animation:up .18s ease-out;max-width:680px;margin:0 auto}
+@keyframes up{from{transform:translateY(40px);opacity:.6}to{transform:none;opacity:1}}
+.sheet h2{margin-top:0}
+.sheet p{font-size:15px;line-height:1.7;margin:0 0 8px}
+.toast{position:fixed;left:0;right:0;margin:0 auto;width:fit-content;bottom:calc(var(--tabs-h) + 20px + env(safe-area-inset-bottom));background:#222;color:#fff;padding:10px 18px;border-radius:22px;font-size:14px;z-index:60;max-width:92vw;text-align:center}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:14px}
+.kv>div:nth-child(odd){color:var(--muted)}
+details summary{cursor:pointer;font-weight:600;padding:6px 0}
+ol.steps{padding-left:20px;margin:6px 0}
+ol.steps li{margin:4px 0}
+
+/* ===== 外注管理アプリで足したもの ===== */
+.g2{grid-template-columns:repeat(2,1fr)}
+.pick small{display:block;font-size:11px;font-weight:normal;line-height:1.2}
+.tk[data-act]{cursor:pointer}
+.mark.open{background:var(--blue-bg);color:var(--blue);border-color:#90caf9}
+.mark.over{background:var(--danger-bg);color:var(--danger);border-color:#ef9a9a}
+.mark.soon{background:var(--orange-bg);color:#a84300;border-color:#ffcc80}
+.tk.open{border-left-color:var(--blue)}
+.tk.over{border-left-color:var(--danger);background:#fffafa}
+.tk .vendor{font-size:16px;font-weight:bold;color:var(--primary);margin-top:8px;word-break:break-word}
+.tk .detail{margin-top:2px}
+.tk .kind{border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:13px;font-weight:bold;color:#455a64;background:#f6f8fa;white-space:nowrap}
+.step.report{background:var(--blue-bg)}
+.step .mv{margin-top:3px;font-size:13px;color:#a84300}
+/* 完了予定日の札：ふつうは青、きょう・3日以内はオレンジ、過ぎたら赤 */
+.prio.p-day{background:var(--blue-bg);color:var(--blue);border-color:#90caf9}
+.prio.p-day.today,.prio.p-day.soon{background:var(--orange-bg);color:#a84300;border-color:#ffcc80}
+.prio.p-day.over{background:var(--danger);color:#fff;border-color:var(--danger)}
+.pcell .c.open{background:var(--blue-bg);color:var(--blue)}
+.pcell .c.over{background:var(--danger-bg);color:var(--danger)}
+/* 完了予定日を過ぎた外注のお知らせ */
+.card.alert{border:2px solid var(--danger);background:var(--danger-bg)}
+.card.alert h2{color:var(--danger)}
+.card.alert h2 b{font-size:24px}
+.alert-list{display:flex;flex-direction:column;gap:8px}
+.alert-item{border:1px solid #ef9a9a;border-left:6px solid var(--danger);background:#fff;border-radius:10px;padding:10px 12px;text-align:left;display:flex;flex-direction:column;gap:2px;width:100%}
+.alert-item .av{font-size:16px;font-weight:bold;color:var(--primary);word-break:break-word}
+.alert-item .ad{font-size:15px;font-weight:bold;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.alert-item .am{font-size:13px;color:#455a64}
+.alert-item .am b{color:var(--danger)}
+/* 依頼業者えらび */
+.vlist{display:flex;flex-direction:column;gap:6px}
+.vrow{font-size:13px;font-weight:bold;color:var(--muted);margin:8px 0 0;border-bottom:1px solid var(--line);padding-bottom:2px}
+.vrow:first-child{margin-top:0}
+.pick.vend{text-align:left;padding:10px 12px;font-size:16px;min-height:48px;word-break:break-word}
+.chosen{border:2px solid var(--primary);background:var(--primary-bg);border-radius:10px;padding:12px;font-size:17px;word-break:break-word}
+.vnames{font-size:13px;line-height:1.8;color:#455a64;margin-top:4px}
+/* 途中報告の完了予定日・履歴のしぼりこみ */
+.duebox{background:#f6f8fa;border-color:var(--line)}
+.duenow{font-size:15px;margin-bottom:8px}
+.chip{border-color:#c4b5fd;background:var(--primary-bg);color:var(--primary)}
+.selrow{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.selrow .inp{padding:9px 8px;font-size:15px}
+input[type=date].inp{min-height:52px}
