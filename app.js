@@ -1,4 +1,4 @@
-/* 外注管理アプリ  v1.0.0
+/* 外注管理アプリ  v1.0.1
  * - 外注した 作業・修理・発注・見積もり依頼（通常の薬品や物品などを除く特殊なもの）を登録し、全部署で見えるようにする
  * - 登録：入力者・部署・依頼業者・種類・依頼内容・完了予定日・メモ
  * - 途中：外注をタップすると途中報告を書ける。完了予定日もここで変えられる（名前は必須）
@@ -9,16 +9,17 @@
  *   ・業者の一覧は shared.json（パソコンの tools/gaichu_sync.py で更新）。このファイルには業者名・人の名前を書かない
  * - 共通ロジックは core.js（検証・統合・外注の状態・CSV）。このファイルは画面と保存・同期の制御
  *
+ * v1.0.1（2026-12-09）写真を付けられるようにした（撮影・保存した写真から選ぶ。登録と途中報告）。入場申請が必要かを登録でえらび、事務所が「入場申請書を確認した」を押すと申請済みと出る
  * v1.0.0（2026-12-06）最初の版。Excel「外注ワークシート」のとおり
  */
 (() => {
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const C = window.GCCore;
-const { DEPTS, KINDS, STATUS_LABEL, DONE_DAYS, DUE_TBD, fingerprint, validateEvents, validateShared, emptyShared, mergeEvents, orderEvents,
+const { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaitList, entryWaiting, STATUS_LABEL, DONE_DAYS, DUE_TBD, fingerprint, validateEvents, validateShared, emptyShared, mergeEvents, orderEvents,
   buildTickets, countsByDept, overdueList, isOverdue, cmpDue, buildCsv, apiArg, b64url, unb64url, deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, dueLabel, dueState, vendorGroups, purgeEvents } = C;
-const LS = { events: 'gc_events', cfg: 'gc_cfg', device: 'gc_device', shared: 'gc_shared', revs: 'gc_revs', sent: 'gc_sent', dismiss: 'gc_dismiss', quarantine: 'gc_quarantine', alert: 'gc_alert' };
+const LS = { events: 'gc_events', cfg: 'gc_cfg', device: 'gc_device', shared: 'gc_shared', revs: 'gc_revs', sent: 'gc_sent', dismiss: 'gc_dismiss', quarantine: 'gc_quarantine', alert: 'gc_alert', photoq: 'gc_photoq' };
 const HASH_KEY = 'gaichu';                      // 招待リンクの目印（#gaichu=…）。在庫（#setup=…）・洗浄（#senjo=…）・修理（#shuri=…）と取り違えないよう別の名前
 const DIR = '/records', SHARED_FILE = '/shared.json';
 
@@ -50,6 +51,7 @@ const state = {
   cfg: Object.assign({ lastName: '', lastDept: '', pollSec: 30, revoked: '' }, load(LS.cfg, {})),   // lastName・lastDept＝このスマホで前回使った名前・部署
   revs: load(LS.revs, {}),                      // Dropbox上のファイルrev（変更のないファイルは再取得しない）
   sent: Object.assign({ fp: '', ids: [], base: null }, load(LS.sent, {})),   // 最後に送信した自分の記録（指紋とID）
+  photoq: (() => { const q = load(LS.photoq, []); return Array.isArray(q) ? q.filter((x) => typeof x === 'string' && C.ID_RE.test(x)) : []; })(),   // まだ送っていない写真のID
   tab: 'home', boardDept: '', logStatus: '', logDept: '', logVendor: '', logLimit: 50,
   sync: { status: 'off', last: 0, msg: '', busy: false },
   installPrompt: null, swWaiting: null, updateRequested: false,
@@ -129,6 +131,86 @@ function addEvents(list) {
   return evs;
 }
 
+// ---------- 写真（端末の IndexedDB に置き、同期のとき Dropbox の photos/<ID>.jpg へ送る。記録には写真のIDだけを書く） ----------
+const photoOK = typeof indexedDB !== 'undefined' && storageOK;
+let photoDbP = null;
+function photoDb() {
+  if (!photoDbP) photoDbP = new Promise((res, rej) => {
+    const r = indexedDB.open('gc_photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error || new Error('写真の保存場所を開けません'));
+  });
+  return photoDbP;
+}
+async function photoTx(mode, fn) {
+  const db = await photoDb();
+  return new Promise((res, rej) => { const t = db.transaction('photos', mode); const rq = fn(t.objectStore('photos')); t.oncomplete = () => res(rq && rq.result); t.onerror = t.onabort = () => rej(t.error || new Error('写真を保存できません')); });
+}
+const photoGet = (id) => photoTx('readonly', (st) => st.get(id));
+const photoPut = (id, blob, up) => photoTx('readwrite', (st) => st.put({ id, blob, up: !!up, ts: Date.now() }));
+const photoDel = (id) => photoTx('readwrite', (st) => st.delete(id)).catch(() => { });
+const photoPath = (id) => `${basePath()}/photos/${id}.jpg`;
+/** 写真を小さくする（長い辺 1600 まで・JPEG）。スマホの写真をそのまま送ると重いため */
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('写真を読めませんでした')); i.src = url; });
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight, 1));
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('写真を変換できませんでした'))), 'image/jpeg', 0.8));
+  } finally { URL.revokeObjectURL(url); }
+}
+const photoUrls = new Map();                   // 写真ID → 画面に出すためのURL
+const photoWait = new Map();                   // 取りに行っている最中の写真
+/** 写真のURL。端末に無ければ Dropbox から取ってきて端末に置く。無い・取れないときは null */
+function photoUrl(id) {
+  if (photoUrls.has(id)) return Promise.resolve(photoUrls.get(id));
+  if (photoWait.has(id)) return photoWait.get(id);
+  const job = (async () => {
+    let rec = null; try { rec = await photoGet(id); } catch (e) { }
+    let blob = rec && rec.blob;
+    if (!blob && connected() && navigator.onLine !== false) { blob = await net.downloadBlob(photoPath(id)); if (blob) { try { await photoPut(id, blob, true); } catch (e) { } } }
+    if (!blob) return null;
+    const u = URL.createObjectURL(blob); photoUrls.set(id, u); return u;
+  })();
+  photoWait.set(id, job);
+  job.then((u) => { if (u) photoWait.delete(id); else setTimeout(() => photoWait.delete(id), 20000); }, () => setTimeout(() => photoWait.delete(id), 20000));
+  return job;
+}
+/** 画面の中の写真の枠（img[data-photo]）に、写真を入れていく */
+function hydratePhotos(root) {
+  (root || document).querySelectorAll('img[data-photo]:not([src])').forEach((img) => {
+    const mark = (cls) => { const b = img.closest('.thumb'); if (b) b.classList.add(cls); };
+    photoUrl(img.dataset.photo).then((u) => { if (u) { img.src = u; mark('ok'); } else mark('miss'); }, () => mark('miss'));
+  });
+}
+const thumbsHtml = (ids) => (ids && ids.length ? `<div class="thumbs">${ids.map((id) => `<button class="thumb" data-act="photo" data-id="${esc(id)}" aria-label="写真を大きく見る"><img data-photo="${esc(id)}" alt="写真"></button>`).join('')}</div>` : '');
+/** 写真をえらぶ部品（登録フォームと途中報告で共通）。「撮影する」はカメラ、「保存した写真からえらぶ」は端末の写真 */
+function photoPickHtml(st) {
+  if (!photoOK) return '<p class="note">この端末・このブラウザでは写真を保存できないため、写真は付けられません。</p>';
+  const pick = (label, attr) => `<label class="btn sm secondary photo-in">${label}<input type="file" accept="image/*" ${attr} data-photo-in="1" hidden></label>`;
+  return `${st.photos.length ? `<div class="thumbs edit">${st.photos.map((id) => `<span class="thumb ok"><img data-photo="${esc(id)}" alt="写真"><button class="tx" data-act="photo-del" data-id="${esc(id)}" aria-label="この写真を外す">×</button></span>`).join('')}</div>` : ''}
+    ${st.photos.length < MAX_PHOTOS ? `<div class="row wrap">${pick('📷 撮影する', 'capture="environment"')}${pick('🖼 保存した写真からえらぶ', 'multiple')}</div>` : ''}
+    <p class="note" style="margin-top:8px">${st.photos.length ? `写真 ${st.photos.length}枚` : '現場・こわれた所・見積書などの写真'}（${MAX_PHOTOS}枚まで）</p>`;
+}
+/** 入力をやめたとき、付けかけた写真を端末から消す */
+function dropDraftPhotos(st) { if (st && st.photos) { for (const id of st.photos) photoDel(id); st.photos = []; } }
+function queuePhotos(ids) { if (ids && ids.length) { state.photoq = state.photoq.concat(ids.filter((x) => !state.photoq.includes(x))); save(LS.photoq, state.photoq); } }
+/** まだ送っていない写真を Dropbox へ送る（同期の中で、記録より先に送る） */
+async function uploadPhotos() {
+  for (const id of [...state.photoq]) {
+    let rec = null; try { rec = await photoGet(id); } catch (e) { }
+    if (rec && rec.blob) { await net.upload(photoPath(id), rec.blob); try { await photoPut(id, rec.blob, true); } catch (e) { } }
+    state.photoq = state.photoq.filter((x) => x !== id); save(LS.photoq, state.photoq);
+  }
+}
+function showPhoto(id) {
+  let v = document.getElementById('viewer');
+  if (!v) { v = document.createElement('div'); v.id = 'viewer'; v.className = 'viewer hidden'; v.dataset.act = 'viewer-close'; v.innerHTML = '<img alt="写真"><span class="vx">× 閉じる</span>'; document.body.appendChild(v); }
+  photoUrl(id).then((u) => { if (!u) { toast('この写真はまだ届いていません（電波のあるところで開き直してください）', 3500); return; } v.querySelector('img').src = u; v.classList.remove('hidden'); }, () => toast('写真を表示できませんでした'));
+}
+
 // ---------- 画面部品 ----------
 const $ = (sel, el = document) => el.querySelector(sel);
 const view = $('#view');
@@ -138,8 +220,8 @@ function toast(msg, ms = 2400) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 let S = null;                                  // シートで入力中の操作（途中報告・完了・取消）
-function openSheet(html) { const s = $('#sheet'); $('.sheet-body', s).innerHTML = html; s.classList.remove('hidden'); return $('.sheet-body', s); }
-function closeSheet() { S = null; $('#sheet').classList.add('hidden'); if (viewStale) setTimeout(() => { if (viewStale && !sheetOpen()) refreshView(); }, 0); }
+function openSheet(html) { const s = $('#sheet'); $('.sheet-body', s).innerHTML = html; s.classList.remove('hidden'); hydratePhotos(s); return $('.sheet-body', s); }
+function closeSheet() { dropDraftPhotos(S); S = null; $('#sheet').classList.add('hidden'); if (viewStale) setTimeout(() => { if (viewStale && !sheetOpen()) refreshView(); }, 0); }
 const sheetOpen = () => !$('#sheet').classList.contains('hidden');
 let sheetLocked = false;                       // 送信中は背景タップで閉じない
 $('.sheet-bg').addEventListener('click', () => { if (!sheetLocked) closeSheet(); });
@@ -165,6 +247,12 @@ function dueHtml(t) {
   if (t.status !== 'open') return `<span class="prio off">📅 予定 ${lab}</span>`;
   const tail = dueText(t.due);
   return `<span class="prio p-day ${dueState(t.due, today).state}">📅 予定 ${lab}${tail ? `（${tail}）` : ''}</span>`;
+}
+/** 入場申請の札：必要で未確認＝オレンジ、事務所が確認済み＝緑、不要＝灰色。v1.0.0 の登録（えらんでいない）は何も出さない */
+function entryHtml(t) {
+  const e = t.req.entry;
+  if (e === 'need') return t.entry ? '<span class="prio p-ok">🪪 入場申請済み</span>' : `<span class="prio ${t.status === 'open' ? 'p-wait' : 'off'}">🪪 入場申請 未確認</span>`;
+  return e === 'none' ? '<span class="prio off">入場申請 不要</span>' : '';
 }
 const dueShort = (due) => (due ? dueLabel(due, todayStr()) : '未定');
 function rememberName(name) { if (name && name !== state.cfg.lastName) { state.cfg.lastName = name; persistMeta(); } }
@@ -192,6 +280,7 @@ function showOverdueAlert() {
 function homeHtml() {
   const n = unsentCount(); const { tickets } = derived(); const today = todayStr();
   const over = overdueList(tickets, today); const open = tickets.filter((t) => t.status === 'open');
+  const wait = entryWaitList(tickets);
   const soon = open.filter((t) => ['today', 'soon'].includes(dueState(t.due, today).state)).length;
   return `
   ${storageOK ? '' : '<div class="errmsg">⚠️ このブラウザでは記録を保存できません（プライベートモードなど）。ふつうの画面で開き直してください。</div>'}
@@ -200,6 +289,12 @@ function homeHtml() {
     <h2>⚠️ 完了予定日を過ぎた外注が <b>${over.length}</b>件 あります</h2>
     <div class="alert-list">${alertItems(over)}</div>
     <p class="note" style="margin-top:10px">${ALERT_NOTE}</p></div>` : ''}
+  ${wait.length ? `<div class="card entry" id="entry-card">
+    <h2>🪪 入場申請書の確認待ち <b>${wait.length}</b>件</h2>
+    <div class="alert-list">${wait.map((t) => `<button class="alert-item" data-act="ticket" data-id="${esc(t.id)}">
+      <span class="av">${esc(t.req.vendor)}</span><span class="ad">${esc(t.req.detail)}</span>
+      <span class="am">📅 予定 ${esc(dueShort(t.due))}　${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}・入力者 ${esc(t.req.name)}</span></button>`).join('')}</div>
+    <p class="note" style="margin-top:10px"><b>事務所の方へ</b>：業者から入場申請書が届いたら、外注をタップして「入場申請書を確認した」を押してください。</p></div>` : ''}
   <div class="card">
     <h2>📝 外注を登録する</h2>
     <p class="note">業者に頼んだ <b>作業・修理・発注・見積もり依頼</b> を登録します（通常の薬品や物品の発注は入れません。特殊なものだけ）。</p>
@@ -207,8 +302,8 @@ function homeHtml() {
   </div>
   <div class="card send-card ${n ? 'has' : ''}">
     <h2>📤 送信</h2>
-    <div class="unsent">まだ送っていない記録<b id="unsent-n">${n}</b>件</div>
-    <button class="btn green" id="send-btn" data-act="send" ${n ? '' : 'disabled'}>📤 送信する</button>
+    <div class="unsent">まだ送っていない記録<b id="unsent-n">${n}</b>件${state.photoq.length ? `<span class="tagb un" id="photo-n">写真 ${state.photoq.length}枚</span>` : ''}</div>
+    <button class="btn green" id="send-btn" data-act="send" ${n || state.photoq.length ? '' : 'disabled'}>📤 送信する</button>
     <div class="signal">📶 電波が届いていれば<b>自動で送られます</b>。<br>電波が届かない場所で入力したときは、<b>電波の届くところ</b>で「送信する」を押してください。</div>
   </div>
   <div class="card">
@@ -222,13 +317,13 @@ function homeHtml() {
 let D = null;          // 入力中の下書き
 function startEntry() {
   D = { name: state.cfg.lastName || '', dept: deptOf(state.cfg.lastDept) ? state.cfg.lastDept : '', vendor: '', vendorOther: '', vendorOtherOn: false,
-    kind: '', detail: '', due: '', dueNone: false, memo: '', err: '', errSec: '' };
+    kind: '', detail: '', due: '', dueNone: false, entry: '', photos: [], memo: '', err: '', errSec: '' };
   state.tab = 'form'; render(); window.scrollTo(0, 0);
 }
 const formVendor = () => String(D.vendorOtherOn || !state.shared.vendors.length ? D.vendorOther : D.vendor || '').trim();
 function leaveForm() {
-  if (D && (String(D.detail || '').trim() || formVendor() || String(D.memo || '').trim()) && !confirm('入力した内容は消えます。やめますか？')) return;
-  D = null; state.tab = 'home'; render(); window.scrollTo(0, 0);
+  if (D && (String(D.detail || '').trim() || formVendor() || String(D.memo || '').trim() || D.photos.length) && !confirm('入力した内容は消えます。やめますか？')) return;
+  dropDraftPhotos(D); D = null; state.tab = 'home'; render(); window.scrollTo(0, 0);
 }
 function rerenderKeep() { const y = window.scrollY; render(); window.scrollTo(0, y); }
 /** 依頼業者：一覧（50音順・行ごと）からえらぶ。一覧に無い業者は「その他」で入力。えらんだあとは一覧をたたむ */
@@ -270,8 +365,17 @@ function formHtml() {
     <div class="chips" style="margin:8px 0 0">${plus(7, '1週間後')}${plus(14, '2週間後')}${plus(30, '1か月後')}</div>
     <button class="pick sub ${D.dueNone ? 'sel' : ''}" id="f-due-none" data-act="due-none">まだ分からない（未定）</button>
   </div>
+  <div class="card${e('entry')}" id="sec-entry">
+    <h2><span class="num">6</span>入場申請<span class="opt">業者が農場に入るとき</span></h2>
+    <div class="grid g2">${ENTRY.map((x) => `<button class="pick wide ${D.entry === x.key ? 'sel' : ''}" data-act="entry-pick" data-v="${x.key}">${x.key === 'need' ? '🪪 必要' : '不要'}</button>`).join('')}</div>
+    <p class="note" style="margin-top:8px">「必要」にすると、事務所が入場申請書を受け取って確認するまで「入場申請 未確認」と出ます。</p>
+  </div>
+  <div class="card" id="sec-photo">
+    <h2><span class="num">7</span>写真<span class="opt">付けなくてもOK</span></h2>
+    ${photoPickHtml(D)}
+  </div>
   <div class="card" id="sec-memo">
-    <h2><span class="num">6</span>メモ<span class="opt">書かなくてもOK</span></h2>
+    <h2><span class="num">8</span>メモ<span class="opt">書かなくてもOK</span></h2>
     <textarea class="inp" id="f-memo" data-f="memo" rows="3" maxlength="300" placeholder="業者との打ち合わせメモなど&#10;例：担当は○○さん。部品は取り寄せ">${esc(D.memo)}</textarea>
   </div>
   ${D.err ? `<div class="errmsg" id="errmsg">⚠️ ${esc(D.err)}</div>` : ''}
@@ -279,7 +383,7 @@ function formHtml() {
   <button class="btn secondary" data-act="leave">やめる</button>`;
 }
 function ticketSum(t) {
-  return `<div class="tksum"><b>${esc(t.req.vendor)}</b>　${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}・${esc(kindLabel(t.req.kind))}<br>${esc(t.req.detail)}<br>${dueHtml(t)}</div>`;
+  return `<div class="tksum"><b>${esc(t.req.vendor)}</b>　${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}・${esc(kindLabel(t.req.kind))}<br>${esc(t.req.detail)}<br>${dueHtml(t)} ${entryHtml(t)}${t.req.photos && t.req.photos.length ? ` <span class="prio off">📷 写真 ${t.req.photos.length}枚</span>` : ''}</div>`;
 }
 function saveEntry() {
   const fail = (sec, msg) => { D.errSec = sec; D.err = msg; render(); const el = document.getElementById('sec-' + sec); if (el) el.scrollIntoView({ block: 'center' }); toast(msg); };
@@ -292,13 +396,17 @@ function saveEntry() {
   if (!detail) return fail('kind', 'なにを頼んだかを書いてください');
   if (!D.dueNone && !D.due) return fail('due', '完了予定日をえらんでください（分からないときは「未定」）');
   if (!D.dueNone && !dateOK(D.due)) return fail('due', '完了予定日をえらび直してください');
-  const ev = { type: 'req', dept: p.key, vendor, kind: k.key, detail, name }; if (!D.dueNone) ev.due = D.due; if (memo) ev.memo = memo;
+  if (!ENTRY.some((x) => x.key === D.entry)) return fail('entry', '入場申請が必要か、不要かをえらんでください');
+  const ev = { type: 'req', dept: p.key, vendor, kind: k.key, detail, name, entry: D.entry }; if (!D.dueNone) ev.due = D.due; if (memo) ev.memo = memo;
+  if (D.photos.length) ev.photos = D.photos.slice(0, MAX_PHOTOS);
   try { addEvents([ev]); }
   catch (e) { console.error(e); toast(SAVE_FAIL_MSG + '（' + e.message + '）', 6000); return; }
+  queuePhotos(ev.photos); scheduleSync();
   rememberName(name); if (state.cfg.lastDept !== p.key) { state.cfg.lastDept = p.key; persistMeta(); }
   D = null; state.tab = 'home'; render(); window.scrollTo(0, 0);
   openSheet(`<h2>✅ 外注を登録しました</h2>
-    ${ticketSum({ req: ev, dept: ev.dept, due: ev.due || '', status: 'open' })}
+    ${ticketSum({ req: ev, dept: ev.dept, due: ev.due || '', status: 'open', entry: null })}
+    ${ev.entry === 'need' ? '<p class="note" style="margin-top:10px">🪪 入場申請が必要です。業者に入場申請書を出してもらってください（事務所が確認すると「入場申請済み」になります）。</p>' : ''}
     <p class="note" style="margin-top:10px">「進捗」に出ます。状況が変わったら、外注をタップして「途中報告」を書いてください。終わったら「完了にする」を押します。</p>
     <button class="btn green" data-act="send">📤 いま送信する</button>
     <div class="signal">📶 電波が届いていれば自動で送られます</div>
@@ -313,20 +421,22 @@ function ticketHtml(t, unsent, actions = true) {
   const memo = (e) => (e.memo ? `<div class="mm">📝 ${esc(e.memo)}</div>` : '');
   const steps = t.steps.map((e) => {
     if (e.type === 'done') return `<div class="step done">✅ <b>${esc(e.name)}</b> が完了にした　<span class="dt">${dt(e.ts)}</span>${un(e)}${memo(e)}</div>`;
+    if (e.type === 'entry') return `<div class="step entry">🪪 <b>${esc(e.name)}</b> が入場申請書を確認（申請済み）　<span class="dt">${dt(e.ts)}</span>${un(e)}${memo(e)}</div>`;
     const moved = e.due != null ? `<div class="mv">📅 完了予定日：${esc(dueShort(t.dueFrom[e.id]))} → <b>${esc(e.due === DUE_TBD ? '未定' : dueShort(e.due))}</b></div>` : '';
-    return `<div class="step report">💬 <b>${esc(e.name)}</b> の途中報告　<span class="dt">${dt(e.ts)}</span>${un(e)}${e.memo ? `<div class="mm">${esc(e.memo)}</div>` : ''}${moved}</div>`;
+    return `<div class="step report">💬 <b>${esc(e.name)}</b> の途中報告　<span class="dt">${dt(e.ts)}</span>${un(e)}${e.memo ? `<div class="mm">${esc(e.memo)}</div>` : ''}${moved}${thumbsHtml(e.photos)}</div>`;
   }).join('');
   const cls = t.status === 'open' && over ? 'over' : t.status;
   return `<div class="tk ${cls}" data-tk="${id}" ${actions ? `data-act="ticket" data-id="${id}"` : ''}>
-    <div class="top"><span class="mark ${cls}">${MARK[cls]}</span><span class="pl">${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}</span><span class="kind">${esc(kindLabel(t.req.kind))}</span>${dueHtml(t)}</div>
+    <div class="top"><span class="mark ${cls}">${MARK[cls]}</span><span class="pl">${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}</span><span class="kind">${esc(kindLabel(t.req.kind))}</span>${dueHtml(t)}${entryHtml(t)}</div>
     <div class="vendor">🏭 ${esc(t.req.vendor)}</div>
     <div class="detail">${esc(t.req.detail)}</div>
+    ${thumbsHtml(t.req.photos)}
     <div class="meta">入力者：${esc(t.req.name)}　<span class="dt">${dt(t.req.ts)} 登録</span>${un(t.req)}</div>
     ${t.req.memo ? `<div class="step note">📝 ${esc(t.req.memo)}</div>` : ''}
     ${steps}
     ${t.cancel ? `<div class="step cancel">🗑 この外注は取り消されました　<span class="dt">${dt(t.cancel.ts)}</span>${un(t.cancel)}${memo(t.cancel)}</div>` : ''}
     ${t.unknown ? '<div class="step newer">ℹ️ この外注には、新しい版のアプリで入力された記録があります。<b>アプリを更新</b>すると表示されます（右上の ⟳ を押すか、開き直してください）</div>' : ''}
-    ${actions && t.status === 'open' ? `<div class="acts two"><button class="btn accept" data-act="report" data-id="${id}">💬 途中報告<small>予定日の変更も</small></button><button class="btn green" data-act="done" data-id="${id}">✅ 完了にする</button></div>` : ''}
+    ${actions && t.status === 'open' ? `<div class="acts two"><button class="btn accept" data-act="report" data-id="${id}">💬 途中報告<small>予定日の変更も</small></button><button class="btn green" data-act="done" data-id="${id}">✅ 完了にする</button>${entryWaiting(t) ? `<button class="btn entry wide" data-act="entry" data-id="${id}">🪪 入場申請書を確認した<small>事務所が押します</small></button>` : ''}</div>` : ''}
   </div>`;
 }
 /** くわしい内容（外注をタップすると開く。途中報告・完了・取消はここから） */
@@ -335,6 +445,8 @@ function showTicket(id) {
   openSheet(`<h2>外注のくわしい内容</h2>
     ${ticketHtml(t, unsentIds(), false)}
     ${t.status === 'open' ? `<button class="btn accept" data-act="report" data-id="${i}">💬 途中報告を書く（完了予定日の変更も）</button><button class="btn green" data-act="done" data-id="${i}">✅ 完了にする</button>` : ''}
+    ${entryWaiting(t) ? `<button class="btn entry" data-act="entry" data-id="${i}">🪪 入場申請書を確認した（事務所が押します）</button>` : ''}
+    ${t.status === 'open' && t.entry ? `<button class="btn secondary" data-act="undo-entry" data-id="${i}">↩ 入場申請の確認を取り消す（未確認にもどす）</button>` : ''}
     ${t.status === 'done' ? `<button class="btn secondary" data-act="undo-done" data-id="${i}">↩ 完了を取り消す（進行中にもどす）</button>` : ''}
     ${t.status === 'open' ? `<button class="btn secondary red" data-act="cancel" data-id="${i}">🗑 この外注を取り消す（まちがえて登録したとき）</button>` : ''}
     <button class="btn secondary" data-act="close-sheet">閉じる</button>`);
@@ -342,7 +454,10 @@ function showTicket(id) {
 
 // ---------- ボタンを押したときのシート（名前とメモ） ----------
 const ACTS = {
-  report: { from: ['open'], title: '💬 途中報告を書く', hint: '業者から聞いた状況を書きます。完了予定日が変わるときは、下で日にちを直してください。', nameLabel: '報告する人の名前', due: true,
+  entry: { from: ['open'], title: '🪪 入場申請書を確認する', hint: '事務所で、この業者の入場申請書を受け取ったことを確認したら押します。押すと「入場申請済み」と出ます。', nameLabel: '確認した人の名前（事務所）',
+    memoPh: '例：12/15 入場分の申請書を受け取った', btn: '🪪 入場申請書を確認した（申請済みにする）', cls: 'entry', ok: '入場申請済みにしました' },
+  'undo-entry': { from: ['open'], title: '↩ 入場申請の確認を取り消す', noName: true, memoPh: '例：まちがえて押した', btn: '↩ 確認を取り消す（未確認にもどす）', cls: '', ok: '入場申請の確認を取り消しました' },
+  report: { photos: true, from: ['open'], title: '💬 途中報告を書く', hint: '業者から聞いた状況を書きます。完了予定日が変わるときは、下で日にちを直してください。', nameLabel: '報告する人の名前', due: true,
     memoLabel: '途中報告', chips: ['品切れで納入が延期', '作業が予定より遅れている', '業者に確認した', '見積もりが届いた'], memoPh: '例：部品が品切れで、入荷は来週になるとのこと', btn: '💬 途中報告を登録する', cls: 'accept', ok: '途中報告を登録しました' },
   done: { from: ['open'], title: '✅ 完了にする', hint: '頼んだことがすべて終わったら押します。', nameLabel: '完了にする人の名前', memoPh: '例：納品された／修理が終わり動作を確認した', btn: '✅ 完了にする', cls: 'green', ok: '完了にしました' },
   cancel: { from: ['open'], title: '🗑 この外注を取り消す', noName: true, memoLabel: '取り消す理由', memoPh: '例：まちがえて登録した／頼むのをやめた', btn: '🗑 外注を取り消す', cls: 'danger', ok: '外注を取り消しました' },
@@ -353,11 +468,14 @@ function actTicket(kind, id) {
   const t = derived().byId.get(id); const a = ACTS[kind];
   if (!t || !a) return null;
   if (!a.from.includes(t.status)) { closeSheet(); rerenderKeep(); toast('この外注は、すでに「' + STATUS_LABEL[t.status] + '」になっています', 3500); return null; }
+  if (kind === 'entry' && !entryWaiting(t)) { closeSheet(); rerenderKeep(); toast(t.entry ? 'この外注は、すでに入場申請済みです' : 'この外注は、入場申請が不要です', 3500); return null; }
+  if (kind === 'undo-entry' && !t.entry) { closeSheet(); rerenderKeep(); toast('入場申請の確認は、すでに取り消されています', 3500); return null; }
   return t;
 }
 function openAct(kind, id) {
   if (!actTicket(kind, id)) return;
-  S = { kind, id, name: state.cfg.lastName || '', memo: '', due: '', dueTbd: false, err: '' };
+  closeSheet();
+  S = { kind, id, name: state.cfg.lastName || '', memo: '', due: '', dueTbd: false, photos: [], err: '' };
   renderAct();
 }
 function renderAct() {
@@ -375,6 +493,7 @@ function renderAct() {
       <div class="duebox"><div class="duenow">いまの完了予定日：<b>${esc(dueShort(t.due))}</b></div>
       <input type="date" class="inp" id="a-due" data-f="due" value="${esc(S.due)}">
       ${t.due ? `<button class="pick sub ${S.dueTbd ? 'sel' : ''}" id="a-due-tbd" data-act="act-due-tbd">予定日が分からなくなった（未定にする）</button>` : ''}</div>` : ''}
+    ${a.photos ? `<div class="sublabel">写真<span class="opt">付けなくてもOK</span></div><div id="a-photo">${photoPickHtml(S)}</div>` : ''}
     ${S.err ? `<div class="errmsg" id="a-err" style="margin:10px 0 0">⚠️ ${esc(S.err)}</div>` : ''}
     <button class="btn ${a.cls}" id="act-btn" data-act="act-go">${a.btn}</button>
     <button class="btn secondary" data-act="close-sheet">やめる</button>`);
@@ -392,14 +511,17 @@ function actGo() {
     const x = ev('report', t.id);
     if (S.dueTbd) { if (t.due) x.due = DUE_TBD; }
     else if (S.due) { if (!dateOK(S.due)) return err('完了予定日をえらび直してください'); if (S.due !== t.due) x.due = S.due; }
-    if (!memo && x.due == null) return err('途中報告を書くか、完了予定日を変えてください');
+    if (!memo && x.due == null && !S.photos.length) return err('途中報告を書くか、完了予定日を変えるか、写真を付けてください');
+    if (S.photos.length) { x.photos = S.photos.slice(0, MAX_PHOTOS); if (!memo && x.due == null) x.memo = '写真を追加'; }   // 古い版（v1.0.0）は、メモも予定日も無い報告を読めないため
     list = [x];
   } else if (kind === 'cancel') list = [ev('void', t.id)];
   else if (kind === 'undo-done') list = t.dones.map((x) => ev('void', x.id));
+  else if (kind === 'undo-entry') list = t.entries.map((x) => ev('void', x.id));
   else list = [ev(kind, t.id)];
   try { addEvents(list); }
   catch (e) { console.error(e); return err(SAVE_FAIL_MSG); }
   if (!a.noName) rememberName(name);
+  if (kind === 'report' && S.photos.length) { queuePhotos(S.photos); S.photos = []; scheduleSync(); }      // 記録に入ったので、閉じても写真は消さない
   closeSheet(); rerenderKeep(); toast(a.ok, 3000);
 }
 
@@ -422,7 +544,7 @@ function boardHtml() {
       ${c('open', '進行中', cnt[p.key].open)}${c('over', '予定日すぎ', cnt[p.key].over)}${c('done', '完了', cnt[p.key].done)}</button>`).join('')}</div>
     ${f ? '<button class="pick sub" data-act="board" data-dept="">すべての部署を表示する</button>' : ''}
     <p class="note" style="margin-top:10px">部署を押すと、その部署の外注だけを表示します。「予定日すぎ」は進行中のうち完了予定日を過ぎた件数、「完了」は最近${DONE_DAYS}日に完了した件数です。<br>
-    外注をタップすると、途中報告・完了予定日の変更・完了ができます。<br>
+    外注をタップすると、途中報告・完了予定日の変更・写真の追加・完了ができます。「🪪 入場申請 未確認」は、事務所が入場申請書を確認すると「入場申請済み」になります。<br>
     ${connected() ? '全部署の外注が自動で集まります（右上の ⟳ で今すぐ更新）。' : '※まだ共有されていないので、この端末で入力した分だけが表示されます。'}</p>
   </div>
   ${sec('over', over, '完了予定日を過ぎている', '完了予定日を過ぎたものはありません。')}
@@ -532,6 +654,7 @@ function render() {
   $('#title').textContent = isForm ? '外注の登録' : '外注管理アプリ';
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   view.innerHTML = isForm ? formHtml() : VIEWS[state.tab]();
+  hydratePhotos(view);
   updateHeader();
 }
 /** 同期で内容が変わったときの描き直し。入力中（フォーム・設定・シート表示中）は邪魔せず、スクロール位置も保つ */
@@ -561,6 +684,12 @@ const ACT = {
   'vendor-other': () => { formSet({ vendorOtherOn: !D.vendorOtherOn, vendor: '' }); const el = document.getElementById('f-vendor'); if (el) el.focus(); },
   'due-plus': (d) => { const x = new Date(); x.setDate(x.getDate() + (+d.v || 0)); formSet({ due: ymd(x), dueNone: false }); },
   'due-none': () => formSet({ dueNone: !D.dueNone, due: '' }),
+  'entry-pick': (d) => formSet({ entry: d.v }),
+  entry: (d) => openAct('entry', d.id),
+  'undo-entry': (d) => openAct('undo-entry', d.id),
+  photo: (d) => showPhoto(d.id),
+  'viewer-close': () => { const v = document.getElementById('viewer'); if (v) v.classList.add('hidden'); },
+  'photo-del': (d, el) => { const st = el.closest('#sheet') ? S : D; if (!st) return; st.photos = st.photos.filter((x) => x !== d.id); photoDel(d.id); if (st === D) rerenderKeep(); else renderAct(); },
   'act-due-tbd': () => { if (!S) return; S.dueTbd = !S.dueTbd; S.due = ''; S.err = ''; renderAct(); },
   ticket: (d) => showTicket(d.id),
   report: (d) => openAct('report', d.id),
@@ -600,6 +729,7 @@ const ACT = {
     const n = unsentCount();
     if (!confirm('この端末のデータ（記録・設定）を全て消します。送信済みの記録は共有先に残ります。よろしいですか？' + (n ? `\n※ 未送信が ${n}件 あります。消すと共有されません。先に送信してください。` : ''))) return;
     for (const k of Object.values(LS)) localStorage.removeItem(k);
+    try { indexedDB.deleteDatabase('gc_photos'); } catch (e) { }
     location.replace(redirectUri());
   },
   'check-update': async () => {
@@ -623,6 +753,21 @@ function onField(ev) {
   st.err = ''; if (st === D) D.errSec = '';
 }
 document.addEventListener('input', onField); document.addEventListener('change', onField);
+/** 写真をえらんだとき（撮影・保存した写真）。小さくして端末に置き、入力中の下書きに足す */
+document.addEventListener('change', async (ev) => {
+  const inp = ev.target; if (!inp || !inp.dataset || !inp.dataset.photoIn || !inp.files || !inp.files.length) return;
+  const inSheet = !!inp.closest('#sheet'); const st = inSheet ? S : D; if (!st) return;
+  const files = [...inp.files].slice(0, Math.max(0, MAX_PHOTOS - st.photos.length)); const over = inp.files.length > files.length; inp.value = '';
+  let bad = 0;
+  for (const f of files) {
+    try { const blob = await shrinkPhoto(f); const id = 'p' + uid(); await photoPut(id, blob, false); if ((inSheet ? S : D) !== st) { photoDel(id); return; } st.photos.push(id); }
+    catch (e) { console.warn('写真を付けられませんでした', e); bad++; }
+  }
+  st.err = '';
+  if (st === D) rerenderKeep(); else if (st === S) renderAct();
+  if (bad) toast(`写真 ${bad}枚 を付けられませんでした（写真のファイルか確かめてください）`, 4000);
+  else if (over) toast(`写真は${MAX_PHOTOS}枚までです`, 3000);
+});
 /** 履歴のしぼりこみ（部署・業者） */
 document.addEventListener('change', (ev) => { const k = ev.target && ev.target.dataset && ev.target.dataset.sel; if (k) { state[k] = ev.target.value; state.logLimit = 50; rerenderKeep(); } });
 
@@ -645,7 +790,7 @@ function updateHeader() {
   setBadge('home', n, 'un');                    // 未送信の件数
   setBadge('board', overdueCount());            // 完了予定日を過ぎた外注の件数
   // ホームの「未送信 n件」は入力の邪魔にならないので、その場で数字だけ直す
-  const un = $('#unsent-n'); if (un && state.tab === 'home') { un.textContent = n; const btn = $('#send-btn'); if (btn) btn.disabled = !n; const card = un.closest('.send-card'); if (card) card.classList.toggle('has', !!n); }
+  const un = $('#unsent-n'); if (un && state.tab === 'home') { un.textContent = n; const btn = $('#send-btn'); if (btn) btn.disabled = !(n || state.photoq.length); const pn = $('#photo-n'); if (pn && !state.photoq.length) pn.remove(); const card = un.closest('.send-card'); if (card) card.classList.toggle('has', !!n); }
 }
 /** アプリの新しい版が出ていないかを確かめる（出ていれば画面上に「更新」が出る） */
 const checkAppUpdate = () => { try { if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => { }); } catch (e) { } };
@@ -725,9 +870,17 @@ const net = {
     const meta = JSON.parse(r.headers.get('dropbox-api-result') || '{}');
     return { text: await r.text(), rev: meta.rev };
   },
+  /** 写真などのファイルをそのまま取る。無ければ null */
+  async downloadBlob(path) {
+    const token = await ensureToken();
+    const r = await tfetch('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Dropbox-API-Arg': apiArg({ path }) } }, 60000);
+    if (r.status === 409) { const t = await r.text(); if (t.includes('not_found')) return null; throw new DbxError(409, t); }
+    if (!r.ok) throw new DbxError(r.status, await r.text());
+    return new Blob([await r.arrayBuffer()], { type: 'image/jpeg' });
+  },
   async upload(path, text) {
     const token = await ensureToken();
-    const r = await tfetch('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': apiArg({ path, mode: 'overwrite', autorename: false, mute: true }) }, body: new Blob([text]) });
+    const r = await tfetch('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': apiArg({ path, mode: 'overwrite', autorename: false, mute: true }) }, body: text instanceof Blob ? text : new Blob([text]) });
     if (!r.ok) throw new DbxError(r.status, await r.text());
     return r.json();
   },
@@ -790,6 +943,8 @@ async function syncNow(manual, quiet) {
         const nextRevs = Object.assign({}, state.revs, { [f.path_lower]: dl.rev }); writeLS(LS.revs, nextRevs); state.revs = nextRevs;
       } catch (e) { if (e instanceof NetError) throw e; errors.push(`${f.name}: ${e.message}`); }
     }
+    // 1.5) まだ送っていない写真を送る（記録より先。ほかの端末が記録を読んだとき、写真がもうあるように）
+    if (state.photoq.length) await uploadPhotos();
     // 2) この端末の記録を書く（自分のファイルだけ）。送った内容の指紋とIDを記録し、送信中に増えた分は未送信として残す
     const myPath = `${base}${DIR}/${deviceId}.json`;
     const remoteMine = files.find((f) => f.path_lower === myPath.toLowerCase());
@@ -801,7 +956,7 @@ async function syncNow(manual, quiet) {
     }
     persistMeta();
     if (errors.length) { setSync('err', errors[0] + (errors.length > 1 ? ` 他${errors.length - 1}件` : '')); checkAppUpdate(); }   // 新しい版の記録かもしれないので、更新が出ていないか確かめる
-    else if (eventsPending()) { setSync('pending'); scheduleSync(); }
+    else if (eventsPending() || state.photoq.length) { setSync('pending'); scheduleSync(); }
     else setSync('ok');
     if (manual && !quiet) toast(errors.length ? '一部のファイルを取り込めませんでした：' + errors[0] : (got ? `他の端末の記録 ${got}件 を取り込みました` : (state.sync.status === 'pending' ? '送信待ちがあります。もう一度同期します' : '最新の状態です')), errors.length ? 6000 : 2400);
     else if (!manual && newReq && !firstSync) toast(`📝 新しい外注が ${newReq}件 登録されました`, 4000);
@@ -842,7 +997,7 @@ async function sendNow() {
     await syncNow(true, true);
     const n = unsentCount(); const s = state.sync;
     const retry = '<button class="btn green" data-act="send">📤 もう一度送信する</button>';
-    if (n === 0 && s.status !== 'off') {
+    if (n === 0 && !state.photoq.length && s.status !== 'off') {
       openSheet(`<h2>📤 送信</h2><p style="font-size:18px;">✅ <b>送信しました${before ? `（${before}件）` : ''}</b></p><p>全部署の端末に届きます。</p>${s.status === 'err' ? `<p class="note">※ 他の端末の記録の取り込みでエラーがありました：${esc(s.msg)}</p>` : ''}<button class="btn secondary" data-act="close-sheet">閉じる</button>`);
     } else if (!connected()) fail(esc(s.msg || '接続が無効になりました。新しい招待リンクをもらってください') + '。' + stay);
     else if (s.status === 'off') fail('電波が届いていないため、送信できませんでした。<b>電波の届くところ</b>で、もう一度「送信」を押してください。' + stay, retry);
@@ -933,5 +1088,5 @@ async function initSW() {
 })();
 
 // デバッグ・検証用（tools/ のテストとブラウザのコンソールから使う）
-window.GC = { state, syncNow, sendNow, addEvents, derived, unsentCount, overdueCount, eventsPending, net, deviceId, version: APP_VERSION, setupHash, applySetup, env: { IS_IOS, IS_STANDALONE, IS_LINE } };
+window.GC = { photoGet, photoUrl, state, syncNow, sendNow, addEvents, derived, unsentCount, overdueCount, eventsPending, net, deviceId, version: APP_VERSION, setupHash, applySetup, env: { IS_IOS, IS_STANDALONE, IS_LINE } };
 })();

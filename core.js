@@ -6,6 +6,9 @@
  *   req    外注の登録（入力者・部署・依頼業者・種類・依頼内容・完了予定日・メモ）
  *   report 途中報告（名前は必須。メモ と 完了予定日の変更 のどちらか、または両方）
  *   done   完了（名前は必須・メモは任意）
+ *   entry  入場申請書の確認（事務所が、入場申請書が届いたことを確認した。名前は必須・メモは任意）。v1.0.1 で追加
+ *   ※ req・report には photos（写真のID。写真そのものは Dropbox の photos/<ID>.jpg）を付けられる。v1.0.1 で追加
+ *   ※ req の entry は 入場申請が need（必要）／none（不要）。v1.0.0 の登録には無い
  *   void   取消（外注そのもの、または 途中報告・完了 を取り消す）
  */
 (function (root, factory) {
@@ -30,6 +33,9 @@
     { key: 'quote', label: '見積もり依頼', icon: '🧾' },
     { key: 'other', label: 'その他', icon: '🗂' },
   ];
+  /** 入場申請（業者が農場に入るときの申請書）が要るかどうか。登録のときにえらぶ */
+  const ENTRY = [{ key: 'need', label: '必要' }, { key: 'none', label: '不要' }];
+  const MAX_PHOTOS = 6;                 // 1つの記録に付けられる写真の数
   /** 状態：進行中 → 完了。まちがえて登録したものは 取消済み */
   const STATUS_KEYS = ['open', 'done', 'cancel'];
   const STATUS_LABEL = { open: '進行中', done: '完了', cancel: '取消済み' };
@@ -129,6 +135,7 @@
       if (!isInt(e.ts) || e.ts < 0) bad('日時');
       const name = (need) => { if (need ? !(isStr(e.name, MAX_NAME) && e.name.trim()) : !(e.name == null || isStr(e.name, MAX_NAME))) bad('名前'); };
       const memo = () => { if (!(e.memo == null || isStr(e.memo, MAX_MEMO))) bad('メモ'); };
+      const photos = () => { if (e.photos != null && !(Array.isArray(e.photos) && e.photos.length <= MAX_PHOTOS * 2 && e.photos.every(isId))) bad('写真'); };
       const code = (v) => typeof v === 'string' && UNKNOWN_TYPE_RE.test(v);   // 知らない部署・種類（あとの版で足されたもの）も、名前の形が正しければ通す
       if (e.type === 'req') {
         if (!code(e.dept)) bad('部署');
@@ -136,12 +143,13 @@
         if (!code(e.kind)) bad('種類');
         if (!isStr(e.detail, MAX_DETAIL) || !e.detail.trim()) bad('依頼内容');
         if (e.due != null && !dateOK(e.due)) bad('完了予定日');
-        name(true); memo();
+        if (e.entry != null && !code(e.entry)) bad('入場申請');
+        name(true); memo(); photos();
       } else if (e.type === 'report') {
-        if (!isId(e.ref)) bad('外注の参照先'); name(true); memo();
+        if (!isId(e.ref)) bad('外注の参照先'); name(true); memo(); photos();
         if (e.due != null && e.due !== DUE_TBD && !dateOK(e.due)) bad('完了予定日');
         if (e.due == null && !(typeof e.memo === 'string' && e.memo.trim())) bad('途中報告の内容');
-      } else if (e.type === 'done') {
+      } else if (e.type === 'done' || e.type === 'entry') {
         if (!isId(e.ref)) bad('外注の参照先'); name(true); memo();
       } else if (e.type === 'void') {
         if (!isId(e.ref)) bad('取消の参照先'); name(false); memo();
@@ -215,13 +223,14 @@
    *   status:  open（進行中）／done（完了）／cancel（取消済み）。強い順に 取消 ＞ 完了 ＞ 進行中
    *   due:     いまの完了予定日（登録時の予定日を、有効な途中報告の変更で順に上書きしたもの）。未定は ''
    *   dueFrom: 予定日を変えた途中報告のID → 変える前の予定日（画面で「12/10 → 12/20」と出すため）
-   *   reports・dones: 有効な 途中報告・完了（取り消されたものは数えない）。steps はその両方を時刻順に
+   *   reports・dones・entries: 有効な 途中報告・完了・入場申請書の確認（取り消されたものは数えない）。steps はその全部を時刻順に
+   *   entryNeed: 入場申請が必要と登録されている／entry: 事務所の確認（有効なもののうち、いちばん早いもの。無ければ null）
    *   unknown: この版が知らない種類の記録の数（あとの版で足されたもの。0 でなければ「アプリを更新してください」と出す）
    */
   function buildTickets(events) {
     const ord = orderEvents(events); const voided = voidedSet(events);
     const map = new Map(); const owner = new Map();
-    for (const e of ord) if (e.type === 'req') map.set(e.id, { id: e.id, req: e, dept: e.dept, cancel: null, reports: [], dones: [], steps: [], done: null, due: e.due || '', dueFrom: {}, unknown: 0, status: 'open', updated: e.ts });
+    for (const e of ord) if (e.type === 'req') map.set(e.id, { id: e.id, req: e, dept: e.dept, cancel: null, reports: [], dones: [], entries: [], steps: [], done: null, entry: null, entryNeed: e.entry === 'need', due: e.due || '', dueFrom: {}, unknown: 0, status: 'open', updated: e.ts });
     for (const e of ord) {
       if (e.type === 'req' || e.type === 'void') continue;
       const t = map.get(e.ref); if (!t) continue;               // 外注の登録がまだ届いていない（別の端末のファイル待ち）
@@ -231,6 +240,7 @@
         t.reports.push(e);
         if (e.due != null) { t.dueFrom[e.id] = t.due; t.due = e.due === DUE_TBD ? '' : e.due; }
       } else if (e.type === 'done') t.dones.push(e);
+      else if (e.type === 'entry') t.entries.push(e);
       else { t.unknown++; continue; }                           // この版が知らない種類（あとの版の記録）。状態には使わない
       t.steps.push(e);
       if (e.ts > t.updated) t.updated = e.ts;
@@ -242,7 +252,7 @@
       if (e.ts > t.updated) t.updated = e.ts;
     }
     for (const t of map.values()) {
-      t.done = t.dones[0] || null;
+      t.done = t.dones[0] || null; t.entry = t.entries[0] || null;
       t.status = t.cancel ? 'cancel' : t.done ? 'done' : 'open';
     }
     return [...map.values()];
@@ -251,6 +261,13 @@
   const isOverdue = (t, today) => t.status === 'open' && !!t.due && t.due < today;
   /** 完了予定日を過ぎた進行中の外注（予定日の古い順） */
   function overdueList(tickets, today) { return tickets.filter((t) => isOverdue(t, today)).sort((a, b) => cmpDue(a, b) || a.req.ts - b.req.ts); }
+
+  /** 入場申請が必要なのに、事務所がまだ確認していない進行中の外注 */
+  const entryWaiting = (t) => t.status === 'open' && t.entryNeed && !t.entry;
+  /** 入場申請書の確認待ち（完了予定日の早い順） */
+  function entryWaitList(tickets) { return tickets.filter(entryWaiting).sort((a, b) => cmpDue(a, b) || a.req.ts - b.req.ts); }
+  /** その外注に付いている写真のID（登録のときの分と、途中報告の分） */
+  function ticketPhotos(t) { return (t.req.photos || []).concat(...t.reports.map((r) => r.photos || [])); }
 
   /** 部署ごとの件数。open＝進行中（over＝そのうち予定日すぎ）、done＝最近 DONE_DAYS 日に完了した分。知らない部署は「その他」に数える */
   function countsByDept(tickets, now, today) {
@@ -266,7 +283,7 @@
 
   // ---------- CSV（1行＝1件の外注。Excelでそのまま開ける） ----------
   const CSV_HEAD = ['外注ID', '状態', '部署', '依頼業者', '種類', '依頼内容', '登録時の完了予定日', 'いまの完了予定日', '入力者', '登録日時', '登録時のメモ',
-    '途中報告の数', '途中報告', '完了にした人', '完了日時', '完了メモ', '登録から完了までの日数', '取消メモ', '端末ID'];
+    '途中報告の数', '途中報告', '完了にした人', '完了日時', '完了メモ', '登録から完了までの日数', '取消メモ', '端末ID', '入場申請', '入場申請を確認した人', '入場申請の確認日時', '写真の数'];
   function fmtStamp(ts) { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
   function csvCell(v) {
     let s = String(v == null ? '' : v);
@@ -280,7 +297,8 @@
       return [t.id, STATUS_LABEL[t.status], deptLabel(t.dept), t.req.vendor, kindLabel(t.req.kind), t.req.detail, t.req.due || '未定', t.due || '未定', t.req.name, fmtStamp(t.req.ts), t.req.memo || '',
         t.reports.length, t.reports.map(rep).join(' ／ '),
         d ? d.name : '', d ? fmtStamp(d.ts) : '', d ? d.memo || '' : '', d ? Math.round((d.ts - t.req.ts) / 8640000) / 10 : '',
-        t.cancel ? t.cancel.memo || '' : '', t.req.dev];
+        t.cancel ? t.cancel.memo || '' : '', t.req.dev,
+        t.req.entry === 'need' ? (t.entry ? '申請済み' : '必要（未確認）') : t.req.entry === 'none' ? '不要' : '', t.entry ? t.entry.name : '', t.entry ? fmtStamp(t.entry.ts) : '', ticketPhotos(t).length];
     });
   }
   function buildCsv(events) { return '﻿' + [CSV_HEAD].concat(toRows(events)).map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n'; }
@@ -290,7 +308,7 @@
   const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
 
-  return { DEPTS, KINDS, STATUS_KEYS, STATUS_LABEL, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, ID_RE, CSV_HEAD,
+  return { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaiting, entryWaitList, ticketPhotos, STATUS_KEYS, STATUS_LABEL, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, ID_RE, CSV_HEAD,
     deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, daysBetween, dueLabel, dueState, cmpDue, kanaRow, sortVendors, vendorGroups,
     fingerprint, validateEvents, validateShared, emptyShared, purgeSet, purgeEvents,
     orderEvents, mergeEvents, voidedSet, buildTickets, isOverdue, overdueList, countsByDept, toRows, buildCsv, fmtStamp, apiArg, b64url, unb64url, has };
