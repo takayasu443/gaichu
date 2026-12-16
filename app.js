@@ -1,4 +1,4 @@
-/* 外注管理アプリ  v1.0.1
+/* 外注管理アプリ  v1.0.2
  * - 外注した 作業・修理・発注・見積もり依頼（通常の薬品や物品などを除く特殊なもの）を登録し、全部署で見えるようにする
  * - 登録：入力者・部署・依頼業者・種類・依頼内容・完了予定日・メモ
  * - 途中：外注をタップすると途中報告を書ける。完了予定日もここで変えられる（名前は必須）
@@ -9,13 +9,14 @@
  *   ・業者の一覧は shared.json（パソコンの tools/gaichu_sync.py で更新）。このファイルには業者名・人の名前を書かない
  * - 共通ロジックは core.js（検証・統合・外注の状態・CSV）。このファイルは画面と保存・同期の制御
  *
+ * v1.0.2（2026-12-16）登録の「依頼業者」に、業者の担当者名・連絡先（どちらも任意）を足した。前の登録はそのまま
  * v1.0.1（2026-12-09）写真を付けられるようにした（撮影・保存した写真から選ぶ。登録と途中報告）。入場申請が必要かを登録でえらび、事務所が「入場申請書を確認した」を押すと申請済みと出る
  * v1.0.0（2026-12-06）最初の版。Excel「外注ワークシート」のとおり
  */
 (() => {
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const C = window.GCCore;
 const { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaitList, entryWaiting, STATUS_LABEL, DONE_DAYS, DUE_TBD, fingerprint, validateEvents, validateShared, emptyShared, mergeEvents, orderEvents,
   buildTickets, countsByDept, overdueList, isOverdue, cmpDue, buildCsv, apiArg, b64url, unb64url, deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, dueLabel, dueState, vendorGroups, purgeEvents } = C;
@@ -317,12 +318,12 @@ function homeHtml() {
 let D = null;          // 入力中の下書き
 function startEntry() {
   D = { name: state.cfg.lastName || '', dept: deptOf(state.cfg.lastDept) ? state.cfg.lastDept : '', vendor: '', vendorOther: '', vendorOtherOn: false,
-    kind: '', detail: '', due: '', dueNone: false, entry: '', photos: [], memo: '', err: '', errSec: '' };
+    person: '', contact: '', kind: '', detail: '', due: '', dueNone: false, entry: '', photos: [], memo: '', err: '', errSec: '' };
   state.tab = 'form'; render(); window.scrollTo(0, 0);
 }
 const formVendor = () => String(D.vendorOtherOn || !state.shared.vendors.length ? D.vendorOther : D.vendor || '').trim();
 function leaveForm() {
-  if (D && (String(D.detail || '').trim() || formVendor() || String(D.memo || '').trim() || D.photos.length) && !confirm('入力した内容は消えます。やめますか？')) return;
+  if (D && (String(D.detail || '').trim() || formVendor() || String(D.memo || '').trim() || String(D.person || '').trim() || String(D.contact || '').trim() || D.photos.length) &&!confirm('入力した内容は消えます。やめますか？')) return;
   dropDraftPhotos(D); D = null; state.tab = 'home'; render(); window.scrollTo(0, 0);
 }
 function rerenderKeep() { const y = window.scrollY; render(); window.scrollTo(0, y); }
@@ -350,6 +351,10 @@ function formHtml() {
   <div class="card${e('vendor')}" id="sec-vendor">
     <h2><span class="num">3</span>依頼業者</h2>
     ${vendorHtml()}
+    <div class="sublabel">業者の担当者名<span class="opt">分かれば</span></div>
+    <input type="text" class="inp" id="f-person" data-f="person" maxlength="${C.MAX_NAME}" placeholder="例：佐藤さん" autocomplete="off" value="${esc(D.person)}">
+    <div class="sublabel">連絡先<span class="opt">分かれば（電話番号など）</span></div>
+    <input type="text" class="inp" id="f-contact" data-f="contact" maxlength="${C.MAX_CONTACT}" placeholder="例：090-1234-5678" autocomplete="off" value="${esc(D.contact)}">
   </div>
   <div class="card${e('kind')}" id="sec-kind">
     <h2><span class="num">4</span>依頼内容</h2>
@@ -376,14 +381,20 @@ function formHtml() {
   </div>
   <div class="card" id="sec-memo">
     <h2><span class="num">8</span>メモ<span class="opt">書かなくてもOK</span></h2>
-    <textarea class="inp" id="f-memo" data-f="memo" rows="3" maxlength="300" placeholder="業者との打ち合わせメモなど&#10;例：担当は○○さん。部品は取り寄せ">${esc(D.memo)}</textarea>
+    <textarea class="inp" id="f-memo" data-f="memo" rows="3" maxlength="300" placeholder="業者との打ち合わせメモなど&#10;例：部品は取り寄せ。来週の水曜に来場">${esc(D.memo)}</textarea>
   </div>
   ${D.err ? `<div class="errmsg" id="errmsg">⚠️ ${esc(D.err)}</div>` : ''}
   <button class="btn" id="save-btn" data-act="save">📝 登録する</button>
   <button class="btn secondary" data-act="leave">やめる</button>`;
 }
+/** 業者の担当者名・連絡先（v1.0.2 から。どちらも無ければ空） */
+function contactHtml(req) {
+  const p = String(req.person || '').trim(), c = String(req.contact || '').trim();
+  if (!p && !c) return '';
+  return `<div class="vcontact">${p ? `👤 担当：${esc(p)}` : ''}${p && c ? '　' : ''}${c ? `📞 ${esc(c)}` : ''}</div>`;
+}
 function ticketSum(t) {
-  return `<div class="tksum"><b>${esc(t.req.vendor)}</b>　${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}・${esc(kindLabel(t.req.kind))}<br>${esc(t.req.detail)}<br>${dueHtml(t)} ${entryHtml(t)}${t.req.photos && t.req.photos.length ? ` <span class="prio off">📷 写真 ${t.req.photos.length}枚</span>` : ''}</div>`;
+  return `<div class="tksum"><b>${esc(t.req.vendor)}</b>　${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}・${esc(kindLabel(t.req.kind))}${contactHtml(t.req)}<br>${esc(t.req.detail)}<br>${dueHtml(t)} ${entryHtml(t)}${t.req.photos && t.req.photos.length ? ` <span class="prio off">📷 写真 ${t.req.photos.length}枚</span>` : ''}</div>`;
 }
 function saveEntry() {
   const fail = (sec, msg) => { D.errSec = sec; D.err = msg; render(); const el = document.getElementById('sec-' + sec); if (el) el.scrollIntoView({ block: 'center' }); toast(msg); };
@@ -398,6 +409,8 @@ function saveEntry() {
   if (!D.dueNone && !dateOK(D.due)) return fail('due', '完了予定日をえらび直してください');
   if (!ENTRY.some((x) => x.key === D.entry)) return fail('entry', '入場申請が必要か、不要かをえらんでください');
   const ev = { type: 'req', dept: p.key, vendor, kind: k.key, detail, name, entry: D.entry }; if (!D.dueNone) ev.due = D.due; if (memo) ev.memo = memo;
+  const person = String(D.person || '').trim(), contact = String(D.contact || '').trim();
+  if (person) ev.person = person.slice(0, C.MAX_NAME); if (contact) ev.contact = contact.slice(0, C.MAX_CONTACT);
   if (D.photos.length) ev.photos = D.photos.slice(0, MAX_PHOTOS);
   try { addEvents([ev]); }
   catch (e) { console.error(e); toast(SAVE_FAIL_MSG + '（' + e.message + '）', 6000); return; }
@@ -429,6 +442,7 @@ function ticketHtml(t, unsent, actions = true) {
   return `<div class="tk ${cls}" data-tk="${id}" ${actions ? `data-act="ticket" data-id="${id}"` : ''}>
     <div class="top"><span class="mark ${cls}">${MARK[cls]}</span><span class="pl">${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}</span><span class="kind">${esc(kindLabel(t.req.kind))}</span>${dueHtml(t)}${entryHtml(t)}</div>
     <div class="vendor">🏭 ${esc(t.req.vendor)}</div>
+    ${contactHtml(t.req)}
     <div class="detail">${esc(t.req.detail)}</div>
     ${thumbsHtml(t.req.photos)}
     <div class="meta">入力者：${esc(t.req.name)}　<span class="dt">${dt(t.req.ts)} 登録</span>${un(t.req)}</div>
@@ -745,7 +759,7 @@ document.addEventListener('click', (ev) => {
 function onField(ev) {
   const el = ev.target; const f = el && el.dataset && el.dataset.f; if (!f) return;
   const st = el.closest('#sheet') ? S : D; if (!st) return;
-  if (['name', 'vendorOther', 'detail', 'memo', 'due'].includes(f)) st[f] = el.value;
+  if (['name', 'vendorOther', 'person', 'contact', 'detail', 'memo', 'due'].includes(f)) st[f] = el.value;
   if (f === 'due' && el.value) {                // 日にちを入れたら「未定」は外す
     st.dueNone = false; st.dueTbd = false;
     for (const id of ['f-due-none', 'a-due-tbd']) { const b = document.getElementById(id); if (b) b.classList.remove('sel'); }

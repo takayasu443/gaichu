@@ -9,6 +9,7 @@
  *   entry  入場申請書の確認（事務所が、入場申請書が届いたことを確認した。名前は必須・メモは任意）。v1.0.1 で追加
  *   ※ req・report には photos（写真のID。写真そのものは Dropbox の photos/<ID>.jpg）を付けられる。v1.0.1 で追加
  *   ※ req の entry は 入場申請が need（必要）／none（不要）。v1.0.0 の登録には無い
+ *   ※ req の person（業者の担当者名）・contact（連絡先）は任意。v1.0.2 で追加。それより前の登録には無い（古い版は読み飛ばす）
  *   void   取消（外注そのもの、または 途中報告・完了 を取り消す）
  */
 (function (root, factory) {
@@ -43,7 +44,7 @@
   const UNKNOWN_TYPE_RE = /^[a-z][a-z0-9_]{0,19}$/;
   const DONE_DAYS = 30;                 // 進捗に「完了」を出しておく日数
   const DUE_TBD = 'tbd';                // 途中報告で「完了予定日を未定にする」とき、due に入れる目印
-  const MAX_DETAIL = 500, MAX_MEMO = 500, MAX_NAME = 50, MAX_VENDOR = 100, MAX_VENDORS = 300, MAX_PURGED = 5000;
+  const MAX_DETAIL = 500, MAX_MEMO = 500, MAX_NAME = 50, MAX_VENDOR = 100, MAX_CONTACT = 100, MAX_VENDORS = 300, MAX_PURGED = 5000;
 
   const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
   const isId = (v) => typeof v === 'string' && ID_RE.test(v);
@@ -144,6 +145,8 @@
         if (!isStr(e.detail, MAX_DETAIL) || !e.detail.trim()) bad('依頼内容');
         if (e.due != null && !dateOK(e.due)) bad('完了予定日');
         if (e.entry != null && !code(e.entry)) bad('入場申請');
+        if (!(e.person == null || isStr(e.person, MAX_NAME))) bad('業者の担当者名');
+        if (!(e.contact == null || isStr(e.contact, MAX_CONTACT))) bad('連絡先');
         name(true); memo(); photos();
       } else if (e.type === 'report') {
         if (!isId(e.ref)) bad('外注の参照先'); name(true); memo(); photos();
@@ -283,7 +286,7 @@
 
   // ---------- CSV（1行＝1件の外注。Excelでそのまま開ける） ----------
   const CSV_HEAD = ['外注ID', '状態', '部署', '依頼業者', '種類', '依頼内容', '登録時の完了予定日', 'いまの完了予定日', '入力者', '登録日時', '登録時のメモ',
-    '途中報告の数', '途中報告', '完了にした人', '完了日時', '完了メモ', '登録から完了までの日数', '取消メモ', '端末ID', '入場申請', '入場申請を確認した人', '入場申請の確認日時', '写真の数'];
+    '途中報告の数', '途中報告', '完了にした人', '完了日時', '完了メモ', '登録から完了までの日数', '取消メモ', '端末ID', '入場申請', '入場申請を確認した人', '入場申請の確認日時', '写真の数', '業者の担当者名', '連絡先'];
   function fmtStamp(ts) { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
   function csvCell(v) {
     let s = String(v == null ? '' : v);
@@ -298,7 +301,7 @@
         t.reports.length, t.reports.map(rep).join(' ／ '),
         d ? d.name : '', d ? fmtStamp(d.ts) : '', d ? d.memo || '' : '', d ? Math.round((d.ts - t.req.ts) / 8640000) / 10 : '',
         t.cancel ? t.cancel.memo || '' : '', t.req.dev,
-        t.req.entry === 'need' ? (t.entry ? '申請済み' : '必要（未確認）') : t.req.entry === 'none' ? '不要' : '', t.entry ? t.entry.name : '', t.entry ? fmtStamp(t.entry.ts) : '', ticketPhotos(t).length];
+        t.req.entry === 'need' ? (t.entry ? '申請済み' : '必要（未確認）') : t.req.entry === 'none' ? '不要' : '', t.entry ? t.entry.name : '', t.entry ? fmtStamp(t.entry.ts) : '', ticketPhotos(t).length, t.req.person || '', t.req.contact || ''];
     });
   }
   function buildCsv(events) { return '﻿' + [CSV_HEAD].concat(toRows(events)).map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n'; }
@@ -308,7 +311,7 @@
   const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
 
-  return { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaiting, entryWaitList, ticketPhotos, STATUS_KEYS, STATUS_LABEL, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, ID_RE, CSV_HEAD,
+  return { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaiting, entryWaitList, ticketPhotos, STATUS_KEYS, STATUS_LABEL, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, MAX_CONTACT, ID_RE, CSV_HEAD,
     deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, daysBetween, dueLabel, dueState, cmpDue, kanaRow, sortVendors, vendorGroups,
     fingerprint, validateEvents, validateShared, emptyShared, purgeSet, purgeEvents,
     orderEvents, mergeEvents, voidedSet, buildTickets, isOverdue, overdueList, countsByDept, toRows, buildCsv, fmtStamp, apiArg, b64url, unb64url, has };

@@ -203,6 +203,7 @@ ol.steps li{margin:4px 0}
 .tk.open{border-left-color:var(--blue)}
 .tk.over{border-left-color:var(--danger);background:#fffafa}
 .tk .vendor{font-size:16px;font-weight:bold;color:var(--primary);margin-top:8px;word-break:break-word}
+.vcontact{font-size:14px;color:#455a64;margin-top:2px;word-break:break-word}
 .tk .detail{margin-top:2px}
 .tk .kind{border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:13px;font-weight:bold;color:#455a64;background:#f6f8fa;white-space:nowrap}
 .step.report{background:var(--blue-bg)}
