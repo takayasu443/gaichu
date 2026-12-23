@@ -1,4 +1,4 @@
-/* 外注管理アプリ  v1.0.2
+/* 外注管理アプリ  v1.0.3
  * - 外注した 作業・修理・発注・見積もり依頼（通常の薬品や物品などを除く特殊なもの）を登録し、全部署で見えるようにする
  * - 登録：入力者・部署・依頼業者・種類・依頼内容・完了予定日・メモ
  * - 途中：外注をタップすると途中報告を書ける。完了予定日もここで変えられる（名前は必須）
@@ -16,7 +16,7 @@
 (() => {
 'use strict';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const C = window.GCCore;
 const { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaitList, entryWaiting, STATUS_LABEL, DONE_DAYS, DUE_TBD, fingerprint, validateEvents, validateShared, emptyShared, mergeEvents, orderEvents,
   buildTickets, countsByDept, overdueList, isOverdue, cmpDue, buildCsv, apiArg, b64url, unb64url, deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, dueLabel, dueState, vendorGroups, purgeEvents } = C;
@@ -59,8 +59,14 @@ const state = {
 };
 state.cfg.dropbox = Object.assign({}, DBX_DEFAULT, state.cfg.dropbox || {});
 // 起動時の読み込み（壊れていても落ちないように検証つき。不正な記録だけ隔離して残りを使う）
+let eventsDamaged = false;      // 端末に保存した記録を読めなかった（一部でも）
 {
+  const text = (() => { try { return localStorage.getItem(LS.events); } catch (e) { return null; } })();
   const raw = load(LS.events, []);
+  if (text === null ? Object.keys(state.revs).length > 0 : !Array.isArray(load(LS.events, null))) {
+    eventsDamaged = true;
+    if (text) { try { writeLS(LS.quarantine, load(LS.quarantine, []).concat([{ at: Date.now(), why: '記録の全体を読めない', text }]).slice(-200)); } catch (e2) { } }
+  }
   try { state.events = validateEvents(raw); }
   catch (e) {
     console.warn('記録の一部を読めませんでした。不正な記録だけ隔離します', e);
@@ -70,9 +76,12 @@ state.cfg.dropbox = Object.assign({}, DBX_DEFAULT, state.cfg.dropbox || {});
       catch (err) { bad.push({ at: Date.now(), why: err.message, item: x }); }
     }
     state.events = good;
+    if (bad.length) eventsDamaged = true;
     if (bad.length) { try { writeLS(LS.quarantine, load(LS.quarantine, []).concat(bad).slice(-200)); } catch (e2) { } }
   }
 }
+// 壊れた記録のまま送ると、Dropbox にあるこの端末の記録を少ない内容で上書きしてしまう。全部読み直すまで送らない（読み直しは次の同期。通信できるまで覚えておく）
+if (eventsDamaged) { state.revs = {}; state.cfg.reread = true; save(LS.revs, state.revs); save(LS.cfg, state.cfg); }
 try { state.shared = validateShared(load(LS.shared, {})); } catch (e) { state.shared = emptyShared(); }
 /** 消した記録（共有設定の purged。練習で入れたものなど）を、この端末の記録から除く。除いた件数を返す。保存に失敗したら例外 */
 function applyPurge() {
@@ -193,8 +202,9 @@ function photoPickHtml(st) {
   const pick = (label, attr) => `<label class="btn sm secondary photo-in">${label}<input type="file" accept="image/*" ${attr} data-photo-in="1" hidden></label>`;
   return `${st.photos.length ? `<div class="thumbs edit">${st.photos.map((id) => `<span class="thumb ok"><img data-photo="${esc(id)}" alt="写真"><button class="tx" data-act="photo-del" data-id="${esc(id)}" aria-label="この写真を外す">×</button></span>`).join('')}</div>` : ''}
     ${st.photos.length < MAX_PHOTOS ? `<div class="row wrap">${pick('📷 撮影する', 'capture="environment"')}${pick('🖼 保存した写真からえらぶ', 'multiple')}</div>` : ''}
-    <p class="note" style="margin-top:8px">${st.photos.length ? `写真 ${st.photos.length}枚` : '現場・こわれた所・見積書などの写真'}（${MAX_PHOTOS}枚まで）</p>`;
+    <p class="note" style="margin-top:8px">${st.photoBusy ? '<b>⏳ 写真を準備しています…</b>' : st.photos.length ? `写真 ${st.photos.length}枚` : '現場・こわれた所・見積書などの写真'}（${MAX_PHOTOS}枚まで）</p>`;
 }
+const PHOTO_BUSY_MSG = '写真を準備しています。写真が出てから、もう一度押してください';
 /** 入力をやめたとき、付けかけた写真を端末から消す */
 function dropDraftPhotos(st) { if (st && st.photos) { for (const id of st.photos) photoDel(id); st.photos = []; } }
 function queuePhotos(ids) { if (ids && ids.length) { state.photoq = state.photoq.concat(ids.filter((x) => !state.photoq.includes(x))); save(LS.photoq, state.photoq); } }
@@ -276,6 +286,22 @@ function showOverdueAlert() {
     <p class="note" style="margin-top:10px">${ALERT_NOTE}</p>
     <button class="btn secondary" data-act="close-sheet">閉じる</button>`);
 }
+
+/** 開いたまま日付が変わったら、画面を今日の日付で描き直し、予定日すぎを知らせる。
+ *  お知らせは、きのうのうちに完了した分を出さないよう、同期してから出す。入力中なら終わるまで待つ */
+let shownDay = todayStr(), dayAlertDue = false;
+function flushDayAlert() {
+  if (!dayAlertDue || state.sync.busy || document.visibilityState !== 'visible' || sheetOpen() || state.tab === 'form') return;
+  dayAlertDue = false; showOverdueAlert();
+}
+function checkDay() {
+  if (document.visibilityState !== 'visible') return;
+  if (todayStr() !== shownDay) { shownDay = todayStr(); dayAlertDue = true; refreshView(); syncNow(false).finally(flushDayAlert); }
+  else flushDayAlert();
+}
+document.addEventListener('visibilitychange', checkDay);
+window.addEventListener('focus', checkDay);
+setInterval(checkDay, 60 * 1000);
 
 // ---------- タブ：登録（ホーム） ----------
 function homeHtml() {
@@ -408,6 +434,7 @@ function saveEntry() {
   if (!D.dueNone && !D.due) return fail('due', '完了予定日をえらんでください（分からないときは「未定」）');
   if (!D.dueNone && !dateOK(D.due)) return fail('due', '完了予定日をえらび直してください');
   if (!ENTRY.some((x) => x.key === D.entry)) return fail('entry', '入場申請が必要か、不要かをえらんでください');
+  if (D.photoBusy) return fail('photo', PHOTO_BUSY_MSG);
   const ev = { type: 'req', dept: p.key, vendor, kind: k.key, detail, name, entry: D.entry }; if (!D.dueNone) ev.due = D.due; if (memo) ev.memo = memo;
   const person = String(D.person || '').trim(), contact = String(D.contact || '').trim();
   if (person) ev.person = person.slice(0, C.MAX_NAME); if (contact) ev.contact = contact.slice(0, C.MAX_CONTACT);
@@ -519,6 +546,7 @@ function actGo() {
   const name = a.noName ? (state.cfg.lastName || '') : String(S.name || '').trim(); const memo = String(S.memo || '').trim();
   const err = (m) => { S.err = m; renderAct(); };
   if (!a.noName && !name) return err('名前を入力してください');
+  if (S.photoBusy) return err(PHOTO_BUSY_MSG);
   const ev = (type, ref) => { const x = { type, ref }; if (name) x.name = name; if (memo) x.memo = memo; return x; };
   let list;
   if (kind === 'report') {
@@ -771,14 +799,17 @@ document.addEventListener('input', onField); document.addEventListener('change',
 document.addEventListener('change', async (ev) => {
   const inp = ev.target; if (!inp || !inp.dataset || !inp.dataset.photoIn || !inp.files || !inp.files.length) return;
   const inSheet = !!inp.closest('#sheet'); const st = inSheet ? S : D; if (!st) return;
-  const files = [...inp.files].slice(0, Math.max(0, MAX_PHOTOS - st.photos.length)); const over = inp.files.length > files.length; inp.value = '';
+  const files = [...inp.files].slice(0, Math.max(0, MAX_PHOTOS - st.photos.length - (st.photoBusy || 0))); const over = inp.files.length > files.length; inp.value = '';
   let bad = 0;
+  const redraw = () => { if (st === D) rerenderKeep(); else if (st === S) renderAct(); };
+  st.photoBusy = (st.photoBusy || 0) + files.length; if (files.length) redraw();      // 準備が終わるまで「登録する」を止める
   for (const f of files) {
     try { const blob = await shrinkPhoto(f); const id = 'p' + uid(); await photoPut(id, blob, false); if ((inSheet ? S : D) !== st) { photoDel(id); return; } st.photos.push(id); }
     catch (e) { console.warn('写真を付けられませんでした', e); bad++; }
+    finally { st.photoBusy--; }
   }
-  st.err = '';
-  if (st === D) rerenderKeep(); else if (st === S) renderAct();
+  if (!st.photoBusy) { st.err = ''; if (st.errSec === 'photo') st.errSec = ''; }
+  redraw();
   if (bad) toast(`写真 ${bad}枚 を付けられませんでした（写真のファイルか確かめてください）`, 4000);
   else if (over) toast(`写真は${MAX_PHOTOS}枚までです`, 3000);
 });
@@ -963,7 +994,9 @@ async function syncNow(manual, quiet) {
     const myPath = `${base}${DIR}/${deviceId}.json`;
     const remoteMine = files.find((f) => f.path_lower === myPath.toLowerCase());
     const own = ownEvents();
-    if ((own.length || (state.sent.ids || []).length) && (eventsPending() || !remoteMine)) {
+    // 端末の記録が壊れていたときは、Dropbox にある自分の記録を読み直せるまで上書きしない
+    if (state.cfg.reread && (!remoteMine || state.revs[remoteMine.path_lower] === remoteMine.rev)) state.cfg.reread = false;
+    if (!state.cfg.reread && (own.length || (state.sent.ids || []).length) && (eventsPending() || !remoteMine)) {
       const text = JSON.stringify(own);
       const up = await net.upload(myPath, text);
       state.revs[myPath.toLowerCase()] = up.rev; state.sent = { fp: fingerprint(text), ids: own.map((e) => e.id), base };
