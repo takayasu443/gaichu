@@ -1,4 +1,4 @@
-/* 外注管理アプリ  v1.0.3
+/* 外注管理アプリ  v1.0.4
  * - 外注した 作業・修理・発注・見積もり依頼（通常の薬品や物品などを除く特殊なもの）を登録し、全部署で見えるようにする
  * - 登録：入力者・部署・依頼業者・種類・依頼内容・完了予定日・メモ
  * - 途中：外注をタップすると途中報告を書ける。完了予定日もここで変えられる（名前は必須）
@@ -16,7 +16,7 @@
 (() => {
 'use strict';
 
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.4';
 const C = window.GCCore;
 const { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaitList, entryWaiting, STATUS_LABEL, DONE_DAYS, DUE_TBD, fingerprint, validateEvents, validateShared, emptyShared, mergeEvents, orderEvents,
   buildTickets, countsByDept, overdueList, isOverdue, cmpDue, buildCsv, apiArg, b64url, unb64url, deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, dueLabel, dueState, vendorGroups, purgeEvents } = C;
@@ -455,16 +455,19 @@ function saveEntry() {
 }
 
 // ---------- 外注のカード（進捗・履歴・くわしい内容で共通） ----------
+const UNDO_TEXT = C.UNDO_TEXT;
 function ticketHtml(t, unsent, actions = true) {
   const id = esc(t.id); const today = todayStr(); const over = isOverdue(t, today);
   const un = (e) => (unsent.has(e.id) ? ' <span class="tagb un">未送信</span>' : '');
   const memo = (e) => (e.memo ? `<div class="mm">📝 ${esc(e.memo)}</div>` : '');
-  const steps = t.steps.map((e) => {
+  const step = (e) => {
     if (e.type === 'done') return `<div class="step done">✅ <b>${esc(e.name)}</b> が完了にした　<span class="dt">${dt(e.ts)}</span>${un(e)}${memo(e)}</div>`;
     if (e.type === 'entry') return `<div class="step entry">🪪 <b>${esc(e.name)}</b> が入場申請書を確認（申請済み）　<span class="dt">${dt(e.ts)}</span>${un(e)}${memo(e)}</div>`;
     const moved = e.due != null ? `<div class="mv">📅 完了予定日：${esc(dueShort(t.dueFrom[e.id]))} → <b>${esc(e.due === DUE_TBD ? '未定' : dueShort(e.due))}</b></div>` : '';
     return `<div class="step report">💬 <b>${esc(e.name)}</b> の途中報告　<span class="dt">${dt(e.ts)}</span>${un(e)}${e.memo ? `<div class="mm">${esc(e.memo)}</div>` : ''}${moved}${thumbsHtml(e.photos)}</div>`;
-  }).join('');
+  };
+  const line = (e) => (e.type === 'undo' ? `<div class="step note">↩ ${UNDO_TEXT[e.of] || '記録'}を取り消した　<span class="dt">${dt(e.ts)}</span>${un(e)}${memo(e)}</div>` : step(e));
+  const steps = (t.undos.length ? C.orderEvents(t.steps.concat(t.undos)) : t.steps).map(line).join('');
   const cls = t.status === 'open' && over ? 'over' : t.status;
   return `<div class="tk ${cls}" data-tk="${id}" ${actions ? `data-act="ticket" data-id="${id}"` : ''}>
     <div class="top"><span class="mark ${cls}">${MARK[cls]}</span><span class="pl">${deptIcon(t.dept)} ${esc(deptLabel(t.dept))}</span><span class="kind">${esc(kindLabel(t.req.kind))}</span>${dueHtml(t)}${entryHtml(t)}</div>
@@ -952,7 +955,7 @@ async function syncNow(manual, quiet) {
   if (navigator.onLine === false) { setSync('off'); return false; }
   const firstSync = !state.sync.last;             // 開いた直後の取り込みでは「新しい外注が登録されました」を出さない
   state.sync.busy = true; setSync('busy');
-  const errors = []; let got = 0, newReq = 0, sharedChanged = false, purged = 0;
+  const errors = []; let got = 0, newReq = 0, sharedChanged = false, sentNow = false, purged = 0;
   try {
     const base = basePath();
     reloadEventsFromStorage();
@@ -999,7 +1002,7 @@ async function syncNow(manual, quiet) {
     if (!state.cfg.reread && (own.length || (state.sent.ids || []).length) && (eventsPending() || !remoteMine)) {
       const text = JSON.stringify(own);
       const up = await net.upload(myPath, text);
-      state.revs[myPath.toLowerCase()] = up.rev; state.sent = { fp: fingerprint(text), ids: own.map((e) => e.id), base };
+      state.revs[myPath.toLowerCase()] = up.rev; state.sent = { fp: fingerprint(text), ids: own.map((e) => e.id), base }; sentNow = true;
     }
     persistMeta();
     if (errors.length) { setSync('err', errors[0] + (errors.length > 1 ? ` 他${errors.length - 1}件` : '')); checkAppUpdate(); }   // 新しい版の記録かもしれないので、更新が出ていないか確かめる
@@ -1008,7 +1011,7 @@ async function syncNow(manual, quiet) {
     if (manual && !quiet) toast(errors.length ? '一部のファイルを取り込めませんでした：' + errors[0] : (got ? `他の端末の記録 ${got}件 を取り込みました` : (state.sync.status === 'pending' ? '送信待ちがあります。もう一度同期します' : '最新の状態です')), errors.length ? 6000 : 2400);
     else if (!manual && newReq && !firstSync) toast(`📝 新しい外注が ${newReq}件 登録されました`, 4000);
     if (purged && !(manual && !quiet)) toast(`🗑 消された記録（練習など）${purged}件 を、この端末からも消しました`, 4000);
-    if (got || sharedChanged) refreshView();        // 変化があったときだけ描き直す（入力中は邪魔しない）
+    if (got || sharedChanged || sentNow) refreshView();        // 変化があったとき・送り終えて「未送信」の札を外すときだけ描き直す（入力中は邪魔しない）
     if (firstSync) showOverdueAlert();              // 開いた直後に届いた分もふくめて、予定日すぎを知らせる（1日1回）
     if (got && derived().tickets.some((t) => t.unknown)) checkAppUpdate();      // 新しい版の記録が届いた：アプリの更新が出ていないか確かめる
     return errors.length === 0 && state.sync.status === 'ok';

@@ -228,16 +228,17 @@
    *   dueFrom: 予定日を変えた途中報告のID → 変える前の予定日（画面で「12/10 → 12/20」と出すため）
    *   reports・dones・entries: 有効な 途中報告・完了・入場申請書の確認（取り消されたものは数えない）。steps はその全部を時刻順に
    *   entryNeed: 入場申請が必要と登録されている／entry: 事務所の確認（有効なもののうち、いちばん早いもの。無ければ null）
+   *   undos: 途中の取り消し（完了の取り消しなど）のうち、メモのあるもの。of＝取り消した記録の種類
    *   unknown: この版が知らない種類の記録の数（あとの版で足されたもの。0 でなければ「アプリを更新してください」と出す）
    */
   function buildTickets(events) {
     const ord = orderEvents(events); const voided = voidedSet(events);
-    const map = new Map(); const owner = new Map();
-    for (const e of ord) if (e.type === 'req') map.set(e.id, { id: e.id, req: e, dept: e.dept, cancel: null, reports: [], dones: [], entries: [], steps: [], done: null, entry: null, entryNeed: e.entry === 'need', due: e.due || '', dueFrom: {}, unknown: 0, status: 'open', updated: e.ts });
+    const map = new Map(); const owner = new Map(); const types = new Map();
+    for (const e of ord) if (e.type === 'req') map.set(e.id, { id: e.id, req: e, dept: e.dept, cancel: null, reports: [], dones: [], entries: [], steps: [], undos: [], done: null, entry: null, entryNeed: e.entry === 'need', due: e.due || '', dueFrom: {}, unknown: 0, status: 'open', updated: e.ts });
     for (const e of ord) {
       if (e.type === 'req' || e.type === 'void') continue;
       const t = map.get(e.ref); if (!t) continue;               // 外注の登録がまだ届いていない（別の端末のファイル待ち）
-      owner.set(e.id, t);
+      owner.set(e.id, t); types.set(e.id, e.type);
       if (voided.has(e.id)) continue;
       if (e.type === 'report') {
         t.reports.push(e);
@@ -252,6 +253,8 @@
       if (e.type !== 'void') continue;
       const t = map.get(e.ref) || owner.get(e.ref); if (!t) continue;
       if (map.has(e.ref) && !t.cancel) t.cancel = e;
+      // 途中の取り消しに書いたメモ。同じ操作で2件以上取り消したとき（2人が押していたとき）は1つにまとめる
+      if (!map.has(e.ref) && e.memo && !t.undos.some((u) => u.of === types.get(e.ref) && u.dev === e.dev && u.memo === e.memo && e.ts - u.ts < 1000)) t.undos.push({ id: e.id, ts: e.ts, dev: e.dev, type: 'undo', of: types.get(e.ref), memo: e.memo });
       if (e.ts > t.updated) t.updated = e.ts;
     }
     for (const t of map.values()) {
@@ -293,12 +296,13 @@
     if (/^[=+\-@\t\r]/.test(s) && isNaN(Number(s))) s = "'" + s;      // Excelで式として動かないようにする
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
+  const UNDO_TEXT = { done: '完了', entry: '入場申請の確認', report: '途中報告' };
   function toRows(events) {
     return buildTickets(events).sort((a, b) => a.req.ts - b.req.ts || cmp(a.id, b.id)).map((t) => {
       const d = t.done;
-      const rep = (e) => fmtStamp(e.ts).slice(5, 16) + ' ' + e.name + '：' + [e.memo || '', e.due != null ? '（完了予定日 → ' + (e.due === DUE_TBD ? '未定' : e.due) + '）' : ''].filter(Boolean).join(' ');
+      const rep = (e) => e.type === 'undo' ? fmtStamp(e.ts).slice(5, 16) + ' ' + (UNDO_TEXT[e.of] || '記録') + 'の取り消し：' + e.memo : fmtStamp(e.ts).slice(5, 16) + ' ' + e.name + '：' + [e.memo || '', e.due != null ? '（完了予定日 → ' + (e.due === DUE_TBD ? '未定' : e.due) + '）' : ''].filter(Boolean).join(' ');
       return [t.id, STATUS_LABEL[t.status], deptLabel(t.dept), t.req.vendor, kindLabel(t.req.kind), t.req.detail, t.req.due || '未定', t.due || '未定', t.req.name, fmtStamp(t.req.ts), t.req.memo || '',
-        t.reports.length, t.reports.map(rep).join(' ／ '),
+        t.reports.length, orderEvents(t.reports.concat(t.undos)).map(rep).join(' ／ '),
         d ? d.name : '', d ? fmtStamp(d.ts) : '', d ? d.memo || '' : '', d ? Math.round((d.ts - t.req.ts) / 8640000) / 10 : '',
         t.cancel ? t.cancel.memo || '' : '', t.req.dev,
         t.req.entry === 'need' ? (t.entry ? '申請済み' : '必要（未確認）') : t.req.entry === 'none' ? '不要' : '', t.entry ? t.entry.name : '', t.entry ? fmtStamp(t.entry.ts) : '', ticketPhotos(t).length, t.req.person || '', t.req.contact || ''];
@@ -311,7 +315,7 @@
   const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
 
-  return { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaiting, entryWaitList, ticketPhotos, STATUS_KEYS, STATUS_LABEL, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, MAX_CONTACT, ID_RE, CSV_HEAD,
+  return { DEPTS, KINDS, ENTRY, MAX_PHOTOS, entryWaiting, entryWaitList, ticketPhotos, STATUS_KEYS, STATUS_LABEL, UNDO_TEXT, DONE_DAYS, DUE_TBD, MAX_DETAIL, MAX_MEMO, MAX_NAME, MAX_VENDOR, MAX_CONTACT, ID_RE, CSV_HEAD,
     deptOf, deptLabel, kindOf, kindLabel, dateOK, ymd, daysBetween, dueLabel, dueState, cmpDue, kanaRow, sortVendors, vendorGroups,
     fingerprint, validateEvents, validateShared, emptyShared, purgeSet, purgeEvents,
     orderEvents, mergeEvents, voidedSet, buildTickets, isOverdue, overdueList, countsByDept, toRows, buildCsv, fmtStamp, apiArg, b64url, unb64url, has };
